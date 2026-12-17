@@ -1,0 +1,73 @@
+{
+  "year": 2026,
+  "rounds": [
+    {
+      "roundNumber": 1,
+      "date": "2026-01-10",
+      "course": "サカワ",
+      "scores": {
+        "渡邉": {
+          "score": 102,
+          "putt": 39,
+          "parOn": {
+            "par3": 0,
+            "par4": 0,
+            "par5": 20
+          }
+        },
+        "内藤": {
+          "score": 113,
+          "putt": 37,
+          "parOn": {
+            "par3": 0,
+            "par4": 0,
+            "par5": 40
+          }
+        },
+        "松本": {
+          "score": 102,
+          "putt": 34,
+          "parOn": {
+            "par3": 20,
+            "par4": 0,
+            "par5": 40
+          }
+        },
+        "正本": {
+          "score": 105,
+          "putt": 45,
+          "parOn": {
+            "par3": 0,
+            "par4": 12.5,
+            "par5": 60
+          }
+        }
+      }
+    }
+  ],
+  "holeInOnes": [
+    {
+      "user": "松本",
+      "date": "2026-01-09",
+      "course": "サカワ",
+      "hole": 1
+    }
+  ],
+  "eagles": [
+    {
+      "user": "内藤",
+      "date": "2026-01-09",
+      "course": "サカワ",
+      "hole": 3
+    }
+  ],
+  "albatrosses": [
+    {
+      "user": "渡邉",
+      "date": "2026-01-09",
+      "course": "サカワ",
+      "hole": 2
+    }
+  ],
+  "cupName": "正本 杯"
+}
