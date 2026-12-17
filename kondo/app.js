@@ -260,6 +260,18 @@ function calculateHandicapIndex(user) {
     };
 }
 
+// 順位に使うハンディキャップ
+// 2026年度ルールでは「ハンディキャップを更新」ボタンで固定した値で順位を出す。
+// 以前は固定値を保存するだけで順位には使っておらず、毎回計算し直した値で順位が出ていた (2026-10-15 判明)。
+// 一度も固定していない場合と、固定値の無いメンバーは、従来どおり計算した値を使う。
+function getAppliedHandicap(user) {
+    const fixed = appState.config?.handicaps?.[user];
+    if (appState.config?.handicapUpdatedAt && typeof fixed === 'number') {
+        return fixed;
+    }
+    return calculateHandicapIndex(user).index;
+}
+
 // ===== Lambda API関数 =====
 // 設定ファイルを取得
 async function fetchConfig() {
@@ -593,10 +605,10 @@ function updateLoginStats() {
     // 総合ランキング（ハンディ適用）
     const rankings = USERS.map(user => {
         const userRounds = validRounds.filter(r => r.scores[user] && r.scores[user].score);
-        const handicapIndex = calculateHandicapIndex(user).index;
+        const handicapIndex = getAppliedHandicap(user);
         const scores = userRounds.map(r => {
             let score = r.scores[user].score;
-            // 自動計算されたハンディキャップインデックスを適用
+            // 順位用のハンディキャップ（固定値があれば固定値）を適用
             score -= handicapIndex;
             return score;
         });
@@ -865,10 +877,10 @@ function updateDashboardRanking(rounds) {
 
     const rankings = USERS.map(user => {
         const userRounds = validRounds.filter(r => r.scores[user] && r.scores[user].score);
-        const handicapIndex = calculateHandicapIndex(user).index;
+        const handicapIndex = getAppliedHandicap(user);
         const scores = userRounds.map(r => {
             let score = r.scores[user].score;
-            // 自動計算されたハンディキャップインデックスを適用
+            // 順位用のハンディキャップ（固定値があれば固定値）を適用
             score -= handicapIndex;
             return score;
         });
@@ -933,10 +945,10 @@ function updateOverallRanking(rounds, applyHandicap, tableId) {
 
     const rankings = USERS.map(user => {
         const userRounds = validRounds.filter(r => r.scores[user] && r.scores[user].score);
-        const handicapIndex = applyHandicap ? calculateHandicapIndex(user).index : 0;
+        const handicapIndex = applyHandicap ? getAppliedHandicap(user) : 0;
         const scores = userRounds.map(r => {
             let score = r.scores[user].score;
-            // 自動計算されたハンディキャップインデックスを適用
+            // 順位用のハンディキャップ（固定値があれば固定値）を適用
             score -= handicapIndex;
             return score;
         });
@@ -997,9 +1009,9 @@ function updateBestScoreRanking(rounds, applyHandicap) {
     validRounds.forEach(round => {
         USERS.forEach(user => {
             if (round.scores[user] && round.scores[user].score) {
-                const handicapIndex = applyHandicap ? calculateHandicapIndex(user).index : 0;
+                const handicapIndex = applyHandicap ? getAppliedHandicap(user) : 0;
                 let score = round.scores[user].score;
-                // 自動計算されたハンディキャップインデックスを適用
+                // 順位用のハンディキャップ（固定値があれば固定値）を適用
                 score -= handicapIndex;
                 allScores.push({
                     user,
@@ -1706,21 +1718,29 @@ async function saveScore() {
 function updateHandicapView() {
     const container = document.getElementById('handicap-list');
 
+    // 大きく出すのは順位に使う値 (固定値)。今日までのスコアで計算した値は、次の見直しの目安として小さく並べる
     const handicaps = USERS.map(user => {
         const hcData = calculateHandicapIndex(user);
         return {
             user,
+            applied: getAppliedHandicap(user),
             index: hcData.index,
             rounds: hcData.totalRounds,
             best8: hcData.best8
         };
-    }).sort((a, b) => a.index - b.index);
+    }).sort((a, b) => a.applied - b.applied);
 
-    container.innerHTML = handicaps.map(hc => `
+    const fixedAt = appState.config?.handicapUpdatedAt;
+    const fixedDate = fixedAt ? new Date(fixedAt) : null;
+    const header = fixedDate && !isNaN(fixedDate)
+        ? `<p class="help-text">順位には ${fixedDate.toLocaleDateString('ja-JP')} に固定した値を使っています。「計算値」は今日までのスコアで計算した値です（次に更新ボタンを押すと、この値で固定されます）。</p>`
+        : '';
+
+    container.innerHTML = header + handicaps.map(hc => `
         <div class="handicap-item" onclick="showHandicapDetail('${hc.user}')">
             <div class="handicap-user">${hc.user}</div>
-            <div class="handicap-index">${hc.index.toFixed(1)}</div>
-            <div class="handicap-rounds">${hc.rounds}ラウンド</div>
+            <div class="handicap-index">${hc.applied.toFixed(1)}</div>
+            <div class="handicap-rounds">計算値 ${hc.index.toFixed(1)} / ${hc.rounds}ラウンド</div>
         </div>
     `).join('');
 }
@@ -1749,7 +1769,11 @@ function showHandicapDetail(user) {
     detailContainer.innerHTML = `
         <div class="handicap-summary">
             <div class="summary-item">
-                <span class="summary-label">ハンディキャップインデックス</span>
+                <span class="summary-label">順位に使う値（固定値）</span>
+                <span class="summary-value">${getAppliedHandicap(user).toFixed(1)}</span>
+            </div>
+            <div class="summary-item">
+                <span class="summary-label">今日までの計算値</span>
                 <span class="summary-value">${hcData.index.toFixed(1)}</span>
             </div>
             <div class="summary-item">
