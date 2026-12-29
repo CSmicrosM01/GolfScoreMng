@@ -6,6 +6,10 @@ const STORAGE_KEY = 'golfScoreApp';
 const CONFIG_STORAGE_KEY = 'golfScoreAppConfig';
 const MIN_PARTICIPANTS = 3; // 有効ラウンドの最小参加人数
 const MIN_ROUNDS = 3; // ランキング対象の最小参加回数
+// カップ名をまだ決めていない年度に出す名前。サーバーはどの年度にも「正本杯」を入れて返すため、
+// 2027年度は受け取った側で読み替える（2026年の結果、カップ名の権利は渡邉さん）
+const SERVER_DEFAULT_CUP_NAME = '正本杯';
+const DEFAULT_CUP_NAMES = { 2027: '渡邉杯' };
 
 // ===== データ同期設定 =====
 // Lambda関数URLを設定してUSE_LAMBDA_SYNCをtrueにすると自動同期が有効になります
@@ -65,6 +69,7 @@ async function initApp() {
 
     // ログイン画面の統計表示
     updateLoginStats();
+    updateCupName();
 
     // イベントリスナー設定
     setupEventListeners();
@@ -130,7 +135,7 @@ async function loadData() {
                     holeInOnes: data.years[year].holeInOnes || [],
                     eagles: data.years[year].eagles || [],
                     albatrosses: data.years[year].albatrosses || [],
-                    cupName: data.cupNames?.[year] || '正本杯'
+                    cupName: data.cupNames?.[year] || getDefaultCupName(year)
                 };
                 if (!appState.availableYears.includes(parseInt(year))) {
                     appState.availableYears.push(parseInt(year));
@@ -151,7 +156,7 @@ async function loadData() {
                 holeInOnes: initialData.years[year].holeInOnes || [],
                 eagles: initialData.years[year].eagles || [],
                 albatrosses: initialData.years[year].albatrosses || [],
-                cupName: initialData.cupNames?.[year] || '正本杯'
+                cupName: initialData.cupNames?.[year] || getDefaultCupName(year)
             };
             if (!appState.availableYears.includes(parseInt(year))) {
                 appState.availableYears.push(parseInt(year));
@@ -198,7 +203,7 @@ function getEmptyYearData(year) {
         holeInOnes: [],
         eagles: [],
         albatrosses: [],
-        cupName: '正本杯'
+        cupName: getDefaultCupName(year)
     };
 }
 
@@ -359,7 +364,8 @@ async function fetchYearData(year) {
     try {
         const response = await fetch(`${LAMBDA_FUNCTION_URL}?year=${year}&t=${Date.now()}`);
         if (!response.ok) throw new Error('年度データ取得エラー');
-        return await response.json();
+        const data = await response.json();
+        return data?.cupName === SERVER_DEFAULT_CUP_NAME ? { ...data, cupName: getDefaultCupName(year) } : data;
     } catch (error) {
         console.warn(`${year}年データ取得エラー:`, error);
         return null;
@@ -652,6 +658,7 @@ function updateYearSelectors() {
                 }
             }
             updateLoginStats();
+            updateCupName();
         });
         yearSelect.setAttribute('data-listener-added', 'true');
     }
@@ -1937,13 +1944,18 @@ function showHandicapDetail(user) {
 }
 
 // ===== カップ名設定 =====
+function getDefaultCupName(year) {
+    return DEFAULT_CUP_NAMES[year] || SERVER_DEFAULT_CUP_NAME;
+}
+
 function getCupName() {
     const year = appState.currentYear;
     const yearData = appState.yearData[year];
     if (yearData && yearData.cupName) {
-        return yearData.cupName;
+        // 2026年は「正本 杯」と空白入りで登録されている
+        return yearData.cupName.replace(/\s+杯$/, '杯');
     }
-    return '正本杯';
+    return getDefaultCupName(year);
 }
 
 function updateCupName() {
@@ -2207,7 +2219,7 @@ function importData(e) {
                             rounds: importedData.years[year].rounds || [],
                             holeInOnes: importedData.years[year].holeInOnes || [],
                             eagles: importedData.years[year].eagles || [],
-                            cupName: importedData.cupNames?.[year] || '正本杯'
+                            cupName: importedData.cupNames?.[year] || getDefaultCupName(year)
                         };
                         if (!appState.availableYears.includes(parseInt(year))) {
                             appState.availableYears.push(parseInt(year));
