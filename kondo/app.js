@@ -210,13 +210,15 @@ function calculateDifferential(score, courseName) {
 }
 
 // ユーザーのハンディキャップインデックスを計算
-function calculateHandicapIndex(user) {
-    // 全年度から全ラウンドを取得
+// before を渡すと、その日より前のラウンドだけで計算する
+function calculateHandicapIndex(user, year = appState.currentYear, before = '9999-12-31') {
+    // その年度までの全ラウンドを取得
+    // 後の年度のスコアを混ぜると、終わった年度の順位が後から動いてしまう
     const allRounds = [];
-    Object.values(appState.yearData).forEach(yearData => {
-        if (yearData.rounds) {
+    Object.entries(appState.yearData).forEach(([dataYear, yearData]) => {
+        if (Number(dataYear) <= Number(year) && yearData.rounds) {
             yearData.rounds.forEach(round => {
-                if (round.scores[user] && round.scores[user].score) {
+                if (round.date < before && round.scores[user] && round.scores[user].score) {
                     allRounds.push({
                         date: round.date,
                         course: round.course,
@@ -260,16 +262,69 @@ function calculateHandicapIndex(user) {
     };
 }
 
+// ハンディキャップを切り替える日。6月までの回には1月に固定した値、この日からの回には6月までのスコアで固定した値を使う
+function getHandicapSwitchDate(year) {
+    return `${year}-07-01`;
+}
+
+// その年度に固定したハンディキャップ。untilJune は6月までの回、fromJuly は7月からの回に使う値で、
+// どちらも { values: { 名前: 値 }, fixedAt: 固定した日時 }。固定していなければ null
+//
+// 設定ファイルでは handicapsByYear に年度ごとに { values, fixedAt, fromJuly: { values, fixedAt } } の形で持つ。
+// 以前は全年度で1組だけ (handicaps と handicapUpdatedAt) だったため、翌年に更新すると
+// 前の年の確定した順位まで変わる作りだった (2026-12-29 に分けた)。
+// 古い1組の値は書き換えずに残し、固定した日の年度の、1月の値として読む。
+function getFixedHandicaps(year) {
+    const config = appState.config;
+    const yearly = config?.handicapsByYear?.[year];
+    const isLegacyYear = config?.handicapUpdatedAt && new Date(config.handicapUpdatedAt).getFullYear() === Number(year);
+    const legacy = isLegacyYear ? { values: config.handicaps || {}, fixedAt: config.handicapUpdatedAt } : null;
+    return {
+        untilJune: yearly?.values ? yearly : legacy,
+        fromJuly: yearly?.fromJuly || null
+    };
+}
+
+// その人の固定値。片方しか固定していなければ、その値を1年を通して使う。どちらも無ければ undefined
+function getFixedHandicapOf(user, year, isFromJuly) {
+    const { untilJune, fromJuly } = getFixedHandicaps(year);
+    const order = isFromJuly ? [fromJuly, untilJune] : [untilJune, fromJuly];
+    return order.map(fixed => fixed?.values?.[user]).find(value => typeof value === 'number');
+}
+
 // 順位に使うハンディキャップ
 // 2026年度ルールでは「ハンディキャップを更新」ボタンで固定した値で順位を出す。
 // 以前は固定値を保存するだけで順位には使っておらず、毎回計算し直した値で順位が出ていた (2026-10-15 判明)。
-// 一度も固定していない場合と、固定値の無いメンバーは、従来どおり計算した値を使う。
-function getAppliedHandicap(user) {
-    const fixed = appState.config?.handicaps?.[user];
-    if (appState.config?.handicapUpdatedAt && typeof fixed === 'number') {
-        return fixed;
-    }
-    return calculateHandicapIndex(user).index;
+// その年度に固定していない場合と、固定値の無いメンバーは、その年度までのスコアで計算した値を使う。
+function getAppliedHandicap(user, year = appState.currentYear, isFromJuly = false) {
+    return getFixedHandicapOf(user, year, isFromJuly) ?? calculateHandicapIndex(user, year).index;
+}
+
+// 表示中の年度のラウンドについて、その時期のハンディキャップを引いたスコアを返す
+function getNetScores(user, rounds) {
+    const year = appState.currentYear;
+    const switchDate = getHandicapSwitchDate(year);
+    const untilJune = getAppliedHandicap(user, year, false);
+    const fromJuly = getAppliedHandicap(user, year, true);
+    return rounds.map(r => r.scores[user].score - (r.date >= switchDate ? fromJuly : untilJune));
+}
+
+// 終わった年度の順位は確定しているため、ハンディキャップの更新を受け付けない
+function isPastYear(year) {
+    return Number(year) < new Date().getFullYear();
+}
+
+// 更新ボタンが今、7月からの回に使う値を固定するものか。6月からそうなる
+function isJulyUpdate(year) {
+    return !isPastYear(year) && new Date() >= new Date(Number(year), 5, 1);
+}
+
+// 更新ボタンで固定する値の計算。7月からの値は、いつ押しても6月までのスコアだけで計算する
+// （2026年は6月の更新を忘れ、年末に6月までのスコアで計算し直した。押すのが遅れても同じ値になるようにする）
+function calculateNextHandicap(user, year) {
+    return isJulyUpdate(year)
+        ? calculateHandicapIndex(user, year, getHandicapSwitchDate(year))
+        : calculateHandicapIndex(user, year);
 }
 
 // ===== Lambda API関数 =====
@@ -387,20 +442,50 @@ async function saveYearData(year, options = {}) {
     }
 }
 
+// 年度ごとの固定値を合わせる。1月の値と7月からの値のそれぞれで、後から固定した方を残す
+function mergeFixedHandicaps(saved = {}, mine = {}) {
+    const later = (a, b) => (!a?.fixedAt || b?.fixedAt >= a.fixedAt ? b : a);
+    const years = [...new Set([...Object.keys(saved), ...Object.keys(mine)])];
+    return Object.fromEntries(years.map(year => {
+        const fromJuly = later(saved[year]?.fromJuly, mine[year]?.fromJuly);
+        return [year, { ...later(saved[year], mine[year]), ...(fromJuly ? { fromJuly } : {}) }];
+    }));
+}
+
+// 設定を保存し、保存できたかを返す
 async function saveConfig() {
+    const useLambda = USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL;
+
+    // 保存は設定全体の上書きになる。開いたままの古い画面から保存しても、
+    // ほかの人が固定した年度の値を消さないように、直前に読み直して合わせる
+    if (useLambda) {
+        const latest = await fetchConfig();
+        if (!latest) {
+            showSaveErrorNotification();
+            return false;
+        }
+        if (latest.handicapsByYear) {
+            appState.config = {
+                ...appState.config,
+                handicapsByYear: mergeFixedHandicaps(latest.handicapsByYear, appState.config.handicapsByYear)
+            };
+        }
+    }
+
     // ローカルストレージに保存
     localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(appState.config));
 
     // Lambda同期が有効な場合
-    if (USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL) {
+    if (useLambda) {
         const success = await saveConfigToLambda(appState.config);
         if (success) {
             showSaveSuccessNotification();
         } else {
             showSaveErrorNotification();
         }
-        return;
+        return success;
     }
+    return true;
 }
 
 // ローカルストレージに保存（旧形式互換）
@@ -605,13 +690,7 @@ function updateLoginStats() {
     // 総合ランキング（ハンディ適用）
     const rankings = USERS.map(user => {
         const userRounds = validRounds.filter(r => r.scores[user] && r.scores[user].score);
-        const handicapIndex = getAppliedHandicap(user);
-        const scores = userRounds.map(r => {
-            let score = r.scores[user].score;
-            // 順位用のハンディキャップ（固定値があれば固定値）を適用
-            score -= handicapIndex;
-            return score;
-        });
+        const scores = getNetScores(user, userRounds);
 
         return {
             user,
@@ -776,6 +855,9 @@ function updateAllViews() {
     renderCourseNameList();
     updateFilters();
     updateCourseDatalist();
+    // ハンディキャップの画面を開いたまま年度を選び直しても、前の年度の値が残らないようにする
+    updateHandicapView();
+    resetHandicapDetail();
 }
 
 // ===== ダッシュボード =====
@@ -877,13 +959,7 @@ function updateDashboardRanking(rounds) {
 
     const rankings = USERS.map(user => {
         const userRounds = validRounds.filter(r => r.scores[user] && r.scores[user].score);
-        const handicapIndex = getAppliedHandicap(user);
-        const scores = userRounds.map(r => {
-            let score = r.scores[user].score;
-            // 順位用のハンディキャップ（固定値があれば固定値）を適用
-            score -= handicapIndex;
-            return score;
-        });
+        const scores = getNetScores(user, userRounds);
 
         return {
             user,
@@ -945,13 +1021,9 @@ function updateOverallRanking(rounds, applyHandicap, tableId) {
 
     const rankings = USERS.map(user => {
         const userRounds = validRounds.filter(r => r.scores[user] && r.scores[user].score);
-        const handicapIndex = applyHandicap ? getAppliedHandicap(user) : 0;
-        const scores = userRounds.map(r => {
-            let score = r.scores[user].score;
-            // 順位用のハンディキャップ（固定値があれば固定値）を適用
-            score -= handicapIndex;
-            return score;
-        });
+        const scores = applyHandicap
+            ? getNetScores(user, userRounds)
+            : userRounds.map(r => r.scores[user].score);
 
         return {
             user,
@@ -1009,10 +1081,7 @@ function updateBestScoreRanking(rounds, applyHandicap) {
     validRounds.forEach(round => {
         USERS.forEach(user => {
             if (round.scores[user] && round.scores[user].score) {
-                const handicapIndex = applyHandicap ? getAppliedHandicap(user) : 0;
-                let score = round.scores[user].score;
-                // 順位用のハンディキャップ（固定値があれば固定値）を適用
-                score -= handicapIndex;
+                const score = applyHandicap ? getNetScores(user, [round])[0] : round.scores[user].score;
                 allScores.push({
                     user,
                     score,
@@ -1717,40 +1786,88 @@ async function saveScore() {
 // ===== ハンディキャップ確認画面 =====
 function updateHandicapView() {
     const container = document.getElementById('handicap-list');
+    const year = appState.currentYear;
+    const isPast = isPastYear(year);
 
-    // 大きく出すのは順位に使う値 (固定値)。今日までのスコアで計算した値は、次の見直しの目安として小さく並べる
+    const updateButton = document.getElementById('update-handicap-btn');
+    updateButton.disabled = isPast;
+    if (isPast) {
+        updateButton.textContent = `${year}年は終わったため更新できません`;
+    } else {
+        updateButton.textContent = isJulyUpdate(year)
+            ? `${year}年7月からのハンディキャップを更新`
+            : `${year}年のハンディキャップを更新`;
+    }
+
+    // 大きく出すのは順位に使う値 (固定値)。計算値は、次の見直しの目安として小さく並べる
     const handicaps = USERS.map(user => {
-        const hcData = calculateHandicapIndex(user);
+        const hcData = calculateNextHandicap(user, year);
         return {
             user,
-            applied: getAppliedHandicap(user),
+            untilJune: getAppliedHandicap(user, year, false),
+            fromJuly: getAppliedHandicap(user, year, true),
             index: hcData.index,
-            rounds: hcData.totalRounds,
-            best8: hcData.best8
+            rounds: hcData.totalRounds
         };
-    }).sort((a, b) => a.applied - b.applied);
+    }).sort((a, b) => a.fromJuly - b.fromJuly);
 
-    const fixedAt = appState.config?.handicapUpdatedAt;
-    const fixedDate = fixedAt ? new Date(fixedAt) : null;
-    const header = fixedDate && !isNaN(fixedDate)
-        ? `<p class="help-text">順位には ${fixedDate.toLocaleDateString('ja-JP')} に固定した値を使っています。「計算値」は今日までのスコアで計算した値です（次に更新ボタンを押すと、この値で固定されます）。</p>`
-        : '';
-
-    container.innerHTML = header + handicaps.map(hc => `
+    container.innerHTML = `<p class="help-text">${describeFixedHandicaps(year)}</p>` + handicaps.map(hc => `
         <div class="handicap-item" onclick="showHandicapDetail('${hc.user}')">
             <div class="handicap-user">${hc.user}</div>
-            <div class="handicap-index">${hc.applied.toFixed(1)}</div>
+            <div class="handicap-index"><small>6月まで</small>${hc.untilJune.toFixed(1)}</div>
+            <div class="handicap-index"><small>7月から</small>${hc.fromJuly.toFixed(1)}</div>
             <div class="handicap-rounds">計算値 ${hc.index.toFixed(1)} / ${hc.rounds}ラウンド</div>
         </div>
     `).join('');
 }
 
+function formatFixedDate(fixed) {
+    return new Date(fixed.fixedAt).toLocaleDateString('ja-JP');
+}
+
+// どの値を順位に使っているかと、更新ボタンを押すとどうなるかの説明
+function describeFixedHandicaps(year) {
+    const { untilJune, fromJuly } = getFixedHandicaps(year);
+    const only = untilJune || fromJuly;
+
+    let applied = `${year}年のハンディキャップは、まだ固定していません。固定するまでは、${isPastYear(year) ? `${year}年の最後` : '今日'}までのスコアで計算した値を順位に使います。`;
+    if (untilJune && fromJuly) {
+        applied = `${year}年の順位には、6月までの回は ${formatFixedDate(untilJune)} に固定した値、7月からの回は ${formatFixedDate(fromJuly)} に固定した値を使っています。`;
+    } else if (only) {
+        applied = `${year}年の順位には、${formatFixedDate(only)} に固定した値を使っています。`;
+    }
+
+    if (isPastYear(year)) {
+        return `${applied}「計算値」は${year}年の最後までのスコアで計算した値です。`;
+    }
+    if (!isJulyUpdate(year)) {
+        return `${applied}「計算値」は今日までのスコアで計算した値です。更新ボタンを押すと、この値で固定されます。`;
+    }
+    const waiting = untilJune && !fromJuly ? '7月からの回に使う値は、まだ固定していません。' : '';
+    const use = untilJune ? '7月からの回に使う値' : '1年を通して使う値';
+    return `${applied}${waiting}「計算値」は6月までのスコアで計算した値です。更新ボタンを押すと、${use}として固定されます。`;
+}
+
+// 年度やスコアが変わると、開いたままの詳細は古い値になるため、選び直してもらう
+function resetHandicapDetail() {
+    document.getElementById('handicap-detail-title').textContent = 'ハンディキャップ詳細';
+    document.getElementById('handicap-detail').innerHTML = '<p class="no-data">ユーザーを選択してください</p>';
+}
+
 function showHandicapDetail(user) {
-    const hcData = calculateHandicapIndex(user);
+    const year = appState.currentYear;
+    const kind = getFixedHandicapOf(user, year, false) === undefined ? '計算値' : '固定値';
+    const hcData = calculateNextHandicap(user, year);
+    let calculatedUntil = '今日まで';
+    if (isPastYear(year)) {
+        calculatedUntil = `${year}年の最後まで`;
+    } else if (isJulyUpdate(year)) {
+        calculatedUntil = '6月まで';
+    }
     const detailTitle = document.getElementById('handicap-detail-title');
     const detailContainer = document.getElementById('handicap-detail');
 
-    detailTitle.textContent = `${user}さんのハンディキャップ詳細`;
+    detailTitle.textContent = `${user}さんのハンディキャップ詳細（${year}年）`;
 
     // デバッグ用ログ
     console.log(`${user}のハンディキャップデータ:`, {
@@ -1769,11 +1886,15 @@ function showHandicapDetail(user) {
     detailContainer.innerHTML = `
         <div class="handicap-summary">
             <div class="summary-item">
-                <span class="summary-label">順位に使う値（固定値）</span>
-                <span class="summary-value">${getAppliedHandicap(user).toFixed(1)}</span>
+                <span class="summary-label">6月までの回に使う値（${kind}）</span>
+                <span class="summary-value">${getAppliedHandicap(user, year, false).toFixed(1)}</span>
             </div>
             <div class="summary-item">
-                <span class="summary-label">今日までの計算値</span>
+                <span class="summary-label">7月からの回に使う値（${kind}）</span>
+                <span class="summary-value">${getAppliedHandicap(user, year, true).toFixed(1)}</span>
+            </div>
+            <div class="summary-item">
+                <span class="summary-label">${calculatedUntil}の計算値</span>
                 <span class="summary-value">${hcData.index.toFixed(1)}</span>
             </div>
             <div class="summary-item">
@@ -1961,27 +2082,73 @@ function escapeHtml(str) {
 }
 
 // ===== ハンディキャップ更新 =====
+// 設定と、計算に使う年度のスコアを読み直す。1つでも読めなければ、何も変えずに false を返す
+// 開いたままの画面では、ほかの人が後から入れたスコアが計算から抜け、固定済みの値にも気づけないため
+async function reloadForHandicapUpdate(year) {
+    if (!USE_LAMBDA_SYNC || !LAMBDA_FUNCTION_URL) return true;
+
+    const known = [...appState.availableYears, ...Object.keys(appState.yearData)].map(Number);
+    const years = [...new Set(known)].filter(y => y <= Number(year));
+    const [config, ...loaded] = await Promise.all([fetchConfig(), ...years.map(fetchYearData)]);
+    if (!config || loaded.some(data => !data)) return false;
+
+    appState.config = config;
+    appState.yearData = { ...appState.yearData, ...Object.fromEntries(years.map((y, i) => [y, loaded[i]])) };
+    return true;
+}
+
 async function updateAndSaveHandicaps() {
-    const confirmMsg = 'ハンディキャップを更新しますか？\n\n直近20ラウンドのベスト8から計算された値がconfig.jsonに保存されます。\n※この操作は1月と6月に実施してください。';
+    const year = appState.currentYear;
+    if (isPastYear(year)) {
+        alert(`${year}年は終わった年度のため、ハンディキャップを更新できません。`);
+        return;
+    }
+    if (!await reloadForHandicapUpdate(year)) {
+        alert('最新のデータの読み込みに失敗したため、更新を中止しました。ネットワーク接続を確認してください。');
+        return;
+    }
+    updateHandicapView();
+    resetHandicapDetail();
+    updateDashboard();
+
+    // 1月の更新は年度の値を、6月からの更新は7月からの回に使う値を固定する
+    const isFromJuly = isJulyUpdate(year);
+    const { untilJune, fromJuly } = getFixedHandicaps(year);
+    const replaced = isFromJuly ? fromJuly : untilJune;
+    const warning = replaced
+        ? `\n\n【注意】今は ${formatFixedDate(replaced)} に固定した値です。置き換えると、これまでの回の順位も変わります。`
+        : '';
+    const confirmMsg = isFromJuly
+        ? `${year}年7月からの回に使うハンディキャップを更新しますか？\n\n6月までのスコアで計算した値で固定します。${untilJune ? '6月までの回に使う値と、ほかの年度の順位は変わりません。' : '1月の値が無いため、6月までの回にもこの値を使います。ほかの年度の順位は変わりません。'}${warning}\n\n※6月までの回のスコアを、すべて入れてから更新してください。`
+        : `${year}年のハンディキャップを更新しますか？\n\n今日までのスコアで計算した値で固定します。ほかの年度の順位は変わりません。${warning}\n\n※7月からの回に使う値は、6月の更新で固定します。`;
 
     if (!confirm(confirmMsg)) {
         return;
     }
 
-    // 全ユーザーのハンディキャップを計算
-    USERS.forEach(user => {
-        const hcData = calculateHandicapIndex(user);
-        appState.config.handicaps[user] = hcData.index;
-    });
-
-    // ハンディキャップ更新日時を記録
+    // 表示中の年度の値だけを差し替え、ほかの年度の値はそのまま残す
     const now = new Date();
-    appState.config.handicapUpdatedAt = now.toISOString();
+    const values = Object.fromEntries(USERS.map(user => [user, calculateNextHandicap(user, year).index]));
+    const entry = { values, fixedAt: now.toISOString() };
+    const previous = appState.config;
+    appState.config = {
+        ...previous,
+        handicapsByYear: {
+            ...previous.handicapsByYear,
+            [year]: { ...previous.handicapsByYear?.[year], ...(isFromJuly ? { fromJuly: entry } : entry) }
+        }
+    };
 
     try {
-        await saveConfig();
+        // 保存できていない値で順位を出すと、ほかの人の画面と食い違うため元に戻す（失敗の通知は saveConfig が出す）
+        if (!await saveConfig()) {
+            appState.config = previous;
+            return;
+        }
         updateHandicapView();
-        alert(`ハンディキャップを更新しました\n更新日時: ${now.toLocaleString('ja-JP')}`);
+        resetHandicapDetail();
+        updateDashboard();
+        alert(`${year}年のハンディキャップを更新しました\n更新日時: ${now.toLocaleString('ja-JP')}`);
     } catch (error) {
         console.error('ハンディキャップ保存エラー:', error);
         alert('ハンディキャップの保存に失敗しました');
@@ -2046,13 +2213,14 @@ function importData(e) {
                         }
                     });
                     appState.availableYears.sort((a, b) => a - b);
-                    appState.config.handicaps = importedData.handicaps;
+
+                    // 旧形式のハンディキャップはどの年度の値か分からないため、取り込まない
+                    // （取り込むと、2026年に固定した値が置き換わり、確定した順位が変わる）
 
                     // 各年度を保存
                     for (const year of Object.keys(appState.yearData)) {
                         await saveYearData(year);
                     }
-                    await saveConfig();
 
                     updateAllViews();
                     alert('データをインポートしました');

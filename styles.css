@@ -115,6 +115,23 @@ body {
     box-shadow: 0 4px 12px rgba(46, 125, 50, 0.3);
 }
 
+/* 確定した年間結果への入口。名前のボタンと押し間違えないよう、塗りつぶして区別する */
+.season-result-link {
+    display: block;
+    margin-top: 1.5rem;
+    padding: 1rem;
+    background: var(--primary-color);
+    color: white;
+    border-radius: 8px;
+    font-weight: bold;
+    text-decoration: none;
+}
+
+.season-result-link:hover,
+.season-result-link:focus-visible {
+    background: var(--primary-dark);
+}
+
 /* ログイン画面の統計表示 */
 .login-stats {
     margin-top: 2rem;
@@ -804,6 +821,15 @@ main {
     background: var(--primary-dark);
     transform: translateY(-2px);
     box-shadow: 0 4px 12px rgba(46, 125, 50, 0.3);
+}
+
+.btn-primary:disabled,
+.btn-primary:disabled:hover {
+    background: var(--border-color);
+    color: var(--text-primary);
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
 }
 
 .btn-secondary {
@@ -1565,7 +1591,8 @@ main {
 .handicap-item {
     display: grid;
     grid-template-columns: 1fr auto auto;
-    gap: 1rem;
+    align-items: center;
+    gap: 0.25rem 1.5rem;
     padding: 1rem;
     background: var(--card-bg);
     border: 1px solid var(--border-color);
@@ -1590,9 +1617,19 @@ main {
     color: var(--primary-color);
 }
 
-.handicap-rounds {
+.handicap-index small {
+    display: block;
+    font-size: 0.8rem;
+    font-weight: normal;
+    line-height: 1.2;
     color: var(--text-secondary);
-    align-self: center;
+}
+
+/* 名前と2つの値の下の段に、右寄せで置く */
+.handicap-rounds {
+    grid-column: 1 / -1;
+    justify-self: end;
+    color: var(--text-secondary);
 }
 
 .handicap-detail {
