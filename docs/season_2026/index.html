@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2026年 正本杯の結果</title>
+<meta name="claude:search" content="ゴルフの会の年間成績をまとめた結果ページ。各賞の受賞者を賞ごとのカードで示し、年間順位を点の図、特別賞とカップ名の決め手を棒の図で見せる。最終戦のスコアと順位の動きも載せる。年間ランキング、表彰、シーズン結果、成績表。">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;700;900&display=swap">
+<style>
+:root{color-scheme:light;--bg:#ffffff;--ink:#17211a;--sub:#55625a;--band:#14532d;--pale:#eef4ee;--line:#cfdad1;--a:#1f5fa8;--b:#c9540a;--win:#14532d;--bar:#b7c9bb}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1712;--ink:#eaf1ea;--sub:#a5b3a9;--band:#0c3a1f;--pale:#18241c;--line:#33443a;--a:#7db4f2;--b:#ff9d57;--win:#7fd39b;--bar:#3f5647}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1712;--ink:#eaf1ea;--sub:#a5b3a9;--band:#0c3a1f;--pale:#18241c;--line:#33443a;--a:#7db4f2;--b:#ff9d57;--win:#7fd39b;--bar:#3f5647}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 'Zen Kaku Gothic New','Yu Gothic UI',Meiryo,sans-serif;overflow-x:clip}
+h1,h2,h3,p,ul,ol{margin:0}
+header,section{padding:clamp(24px,2.4vw,40px) clamp(16px,1.6vw,32px)}
+header{background:var(--band);color:#fff;padding-block:clamp(20px,2vw,32px)}
+h1{font-size:clamp(28px,2.9vw,48px);line-height:1.2;font-weight:900;margin-top:4px}
+header p{font-size:17px}
+/* ホーム画面のアイコンから開くと、ブラウザの戻るボタンが出ないことがある */
+.back{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border:2px solid currentColor;border-radius:8px;color:inherit;font-weight:700;text-decoration:none}
+.back:hover,.back:focus-visible{text-decoration:underline}
+header .back{margin-bottom:14px}
+@media(min-width:700px){header{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:24px}header .back{grid-area:1/2/span 2;align-self:center;margin:0}}
+h2{font-size:clamp(22px,1.7vw,28px);line-height:1.35;font-weight:900}
+h3{font-size:18px;line-height:1.45;font-weight:700}
+.lead{color:var(--sub);margin-top:4px}
+.tint{background:var(--pale)}
+.cols{display:grid;gap:clamp(20px,2vw,40px);margin-top:18px}
+@media(min-width:1000px){.two{grid-template-columns:minmax(0,1.9fr) minmax(0,1fr)}}
+.key{display:flex;flex-wrap:wrap;gap:6px 24px;font-weight:700}
+.key span::before{content:"";display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-1px}
+.ka::before{background:var(--win);border-radius:50%}.kb::before{background:var(--b);border-radius:3px}
+
+/* 受賞者のカード */
+.awards{display:grid;gap:16px;margin-top:18px}
+@media(min-width:700px){.awards{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(min-width:1100px){.awards{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.award{display:grid;grid-template-rows:subgrid;grid-row:span 4;gap:2px;background:var(--pale);border-radius:14px;padding:22px 24px}
+.award .who{font-size:clamp(34px,2.7vw,46px);font-weight:900;line-height:1.25;color:var(--win)}
+.award .why{font-size:17px;font-weight:700}
+.award .gets{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.award.first{background:var(--band);color:#fff}.award.first .who{color:#fff}.award.first .gets{border-color:rgba(255,255,255,.35)}
+
+/* 年間順位: 左の点がハンディキャップを引いた平均、右の点がグロス平均。間の線がハンディキャップ */
+.dots{margin-top:14px}
+.dots .r{display:grid;grid-template-columns:3rem 4rem minmax(0,1fr) 4.4rem 4.4rem 3.4rem;align-items:center;gap:0 12px;border-top:1px solid var(--line);min-height:62px}
+.dots .axis{min-height:28px;border:0;color:var(--sub);font-size:14px}
+.pos{font-weight:900;font-size:22px}.dots .name{font-weight:700;font-size:19px}
+.track{position:relative;align-self:stretch;background:repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 20%)}
+.track i{position:absolute;top:50%;width:18px;height:18px;margin:-9px 0 0 -9px}
+.track u{position:absolute;top:50%;height:4px;margin-top:-2px;background:var(--bar)}
+.track .a{background:var(--win);border-radius:50%}.track .b{background:var(--b);border-radius:4px}
+.axis .track{background:none}.axis .track span{position:absolute;transform:translateX(-50%)}
+.num{font-size:18px;text-align:right;font-variant-numeric:tabular-nums}
+.num.va{font-size:22px;font-weight:900;color:var(--win)}.vb{color:var(--b)}
+.axis .num,.axis .num.va{font-size:14px;font-weight:700;line-height:1.25}
+
+.panels{display:grid;gap:16px;margin-top:18px}
+@media(min-width:760px){.panels{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(min-width:1600px){.panels{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.panel{background:var(--bg);border-radius:12px;padding:20px;display:grid;grid-template-rows:subgrid;grid-row:span 2;gap:12px}
+.bars{display:grid;gap:7px;align-content:start}
+.bars div{display:grid;grid-template-columns:3em minmax(0,1fr) 4em;gap:10px;align-items:center}
+.bars i{display:block;height:14px;border-radius:3px;background:var(--bar)}
+.bars .top{font-weight:700}.bars .top i{background:var(--win)}
+.bars .v{text-align:right;font-variant-numeric:tabular-nums}
+.steps{list-style:none;padding:0;display:grid;gap:6px;align-content:start}
+.steps li{display:grid;grid-template-columns:1.6em minmax(0,1fr) auto;gap:8px;padding:5px 10px;border-radius:6px;background:var(--pale);color:var(--sub)}
+.steps .hit{background:var(--win);color:var(--bg);font-weight:700}
+.zero{position:relative}
+.swing i{margin-left:var(--l);width:var(--w)}
+
+.final{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.card{background:var(--bg);border-radius:12px;padding:14px 16px}
+.card b{display:block;font-size:34px;line-height:1.2;font-weight:900}
+.move{display:grid;gap:10px;margin-top:14px}
+.move div{display:grid;grid-template-columns:3em auto minmax(24px,1fr) auto;gap:18px;align-items:center;background:var(--bg);border-radius:12px;padding:14px 16px}
+.move b{font-size:24px;font-weight:900}
+/* 使ったハンディキャップ: 上の2つの箱が期間と計算のもと、下のカードが1人ずつの値 */
+.spans{display:grid;gap:12px;margin-top:14px}
+@media(min-width:700px){.spans{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.spans div{border-top:6px solid var(--win);background:var(--bg);border-radius:0 0 12px 12px;padding:14px 20px}
+.spans .when{font-weight:700}.spans small{font-size:15px;font-weight:400;color:var(--sub)}
+.spans .use{font-size:22px;font-weight:900;line-height:1.35}
+.hcs{display:grid;gap:12px;margin-top:12px}
+@media(min-width:700px){.hcs{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(min-width:1700px){.hcs{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.hc{display:grid;grid-template-columns:auto minmax(20px,1fr) auto;gap:4px 18px;align-items:center;background:var(--bg);border-radius:12px;padding:14px 20px}
+.hc strong{grid-column:1/-1;font-size:18px}
+.half small{display:block;font-size:14px;line-height:1.4;color:var(--sub)}
+.half b{display:block;font-size:32px;line-height:1.2;font-weight:900;font-variant-numeric:tabular-nums}
+.ar{height:3px;background:var(--ink);position:relative}
+.ar::after{content:"";position:absolute;right:-6px;top:-5.5px;border:7px solid transparent;border-left:10px solid var(--ink);border-right:0}
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px 32px;margin-top:14px}
+.how h3{font-size:16px}.how p{font-size:15px;color:var(--sub)}
+@media(max-width:640px){.dots .r{grid-template-columns:2.3rem 2.6rem minmax(0,1fr) 2.8rem 2.8rem;gap:0 6px}.dots .opt{display:none}.pos,.dots .name{font-size:16px}.num{font-size:15px}.num.va{font-size:17px}.track i{width:14px;height:14px;margin:-7px 0 0 -7px}.axis .num,.axis .num.va{font-size:13px;white-space:nowrap}}
+</style>
+</head>
+<body>
+<header>
+  <a class="back" href="http://score-manage-micros.s3-website-ap-northeast-1.amazonaws.com/">スコアアプリへ戻る</a>
+  <p>2026年 正本杯の結果（12月28日の最終戦まで、全20回）</p>
+  <h1>優勝は比企さん、準優勝は近藤さん</h1>
+</header>
+
+<section>
+  <h2>各賞の受賞者</h2>
+  <div id="awards" class="awards" data-figure></div>
+</section>
+
+<section class="tint">
+  <div class="cols two" style="margin-top:0">
+    <div>
+      <h2>年間順位</h2>
+      <div class="key" style="margin-top:8px"><span class="ka">ハンディキャップを引いた平均（この順に並ぶ）</span><span class="kb">実際のスコアの平均（グロス）</span></div>
+      <div id="dots" class="dots" data-figure></div>
+      <p class="lead">左にあるほど良い成績。2つの点の間の長さが、引いたハンディキャップの平均です。</p>
+    </div>
+    <div>
+      <h2>最終戦で、4位と5位が入れ替わった</h2>
+      <div id="move" class="move" data-figure></div>
+      <h3 style="margin-top:22px">最終戦のスコア（12月28日 鹿野山ゴルフ倶楽部）</h3>
+      <div id="final" class="final" data-figure></div>
+      <p class="lead">渡邉さんと比企さんは不参加。</p>
+    </div>
+  </div>
+</section>
+
+<section class="tint" style="padding-top:0">
+  <h2>順位に使ったハンディキャップ</h2>
+  <p class="lead">6月までの回と7月からの回で、違う値を引いています。</p>
+  <div id="spans" class="spans" data-figure></div>
+  <div id="hcs" class="hcs" data-figure></div>
+</section>
+
+<section class="tint" style="padding-top:0">
+  <h2>賞の決め手</h2>
+  <div class="panels">
+    <div class="panel"><h3>パーオン率（年間の平均）</h3><div id="paron" class="bars" data-figure></div></div>
+    <div class="panel"><h3>平均スコアの前の年との差（マイナスほど上達）</h3><div id="imp" class="bars swing" data-figure></div></div>
+    <div class="panel"><h3>カップ名の権利（上から見て、最初に当てはまる人）</h3>
+      <ol class="steps" data-figure>
+        <li class="hit"><span>1</span><span>ベスト更新（80未満）</span><span>渡邉</span></li>
+        <li><span>2</span><span>アルバトロス</span><span>なし</span></li>
+        <li><span>3</span><span>ホールインワン</span><span>なし</span></li>
+        <li><span>4</span><span>イーグル（サカワ16番）</span><span>近藤・比企</span></li>
+        <li><span>5</span><span>グロス1位</span><span>近藤</span></li>
+      </ol></div>
+    <div class="panel"><h3>グロスの平均（カップの帯に名前を書く人）</h3><div id="gross" class="bars" data-figure></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>計算のしかた</h2>
+  <div class="how">
+    <div><h3>対象の回</h3><p>3人以上が参加した20回。6人とも、ランキングに必要な3回以上に参加しています。</p></div>
+    <div><h3>年間順位</h3><p>毎回のスコアから、その時期のハンディキャップを引いた平均です。</p></div>
+    <div><h3>ハンディキャップ</h3><p>直近20回までのスコアから良い8回（8回に満たなければ全部）を選び、72を超えた打数の平均に0.96を掛けた値です。</p></div>
+    <div><h3>昼食代</h3><p>ラウンドの昼食代。食事が付かないプランなら全額です。</p></div>
+    <div><h3>ベスト更新の判断</h3><p>アプリに記録のある2025年以降で比べました。渡邉さんの2025年のベストは85。80未満を出したのは渡邉さんだけです。</p></div>
+    <div><h3>元のデータ</h3><p>スコア管理アプリに登録されたスコア（2026年12月29日に取得）。</p></div>
+    <div><h3>アプリの数字との違い</h3><p>アプリのランキングは、7月からの値をアプリで固定するまで、1年を通して1月のハンディキャップで計算します。固定すると、このページと同じ数字になります。</p></div>
+  </div>
+  <p style="margin-top:28px"><a class="back" href="http://score-manage-micros.s3-website-ap-northeast-1.amazonaws.com/">スコアアプリへ戻る</a></p>
+</section>
+
+<script>
+{
+/* DATA:START (season-stats.js が書き込む。手で直さない) */
+const D = {"ranking":[{"rank":1,"user":"比企","count":5,"value":68.38,"text":"68.4"},{"rank":2,"user":"近藤","count":9,"value":73.33333333333331,"text":"73.3"},{"rank":3,"user":"松本","count":18,"value":77.5888888888889,"text":"77.6"},{"rank":4,"user":"渡邉","count":15,"value":80.21333333333335,"text":"80.2"},{"rank":5,"user":"内藤","count":12,"value":81.33333333333333,"text":"81.3"},{"rank":6,"user":"正本","count":15,"value":81.67999999999999,"text":"81.7"}],"gross":[{"rank":1,"user":"近藤","count":9,"value":91.55555555555556,"text":"91.6"},{"rank":2,"user":"松本","count":18,"value":94.38888888888889,"text":"94.4"},{"rank":3,"user":"渡邉","count":15,"value":96.13333333333334,"text":"96.1"},{"rank":4,"user":"正本","count":15,"value":103.6,"text":"103.6"},{"rank":5,"user":"内藤","count":12,"value":105.16666666666667,"text":"105.2"},{"rank":6,"user":"比企","count":5,"value":107,"text":"107.0"}],"periods":{"before":{"rounds":10,"from":"2026-01-10","to":"2026-06-13"},"after":{"rounds":10,"from":"2026-07-11","to":"2026-12-28"}},"handicaps":[{"user":"比企","before":{"value":40.6,"count":2},"after":{"value":37.3,"count":3}},{"user":"近藤","before":{"value":19,"count":4},"after":{"value":17.6,"count":5}},{"user":"松本","before":{"value":17,"count":9},"after":{"value":16.6,"count":9}},{"user":"渡邉","before":{"value":16.8,"count":9},"after":{"value":14.6,"count":6}},{"user":"内藤","before":{"value":25,"count":5},"after":{"value":23,"count":7}},{"user":"正本","before":{"value":21.2,"count":6},"after":{"value":22.4,"count":9}}],"bestScore":{"user":"渡邉","score":78,"date":"2026-05-09","course":"サカワ"},"parOn":[{"rank":1,"user":"近藤","value":27.777777777777782,"text":"27.8"},{"rank":2,"user":"渡邉","value":24.81333333333333,"text":"24.8"},{"rank":3,"user":"松本","value":24.38888888888889,"text":"24.4"},{"rank":4,"user":"内藤","value":14.366666666666667,"text":"14.4"},{"rank":5,"user":"正本","value":13.346666666666664,"text":"13.3"},{"rank":6,"user":"比企","value":11.12,"text":"11.1"}],"improvement":[{"rank":1,"user":"比企","last":114.28571428571429,"now":107,"value":-7.285714285714292,"text":"-7.3"},{"rank":2,"user":"近藤","last":96.73684210526316,"now":91.55555555555556,"value":-5.1812865497076075,"text":"-5.2"},{"rank":3,"user":"内藤","last":105.78571428571429,"now":105.16666666666667,"value":-0.6190476190476204,"text":"-0.6"},{"rank":3,"user":"松本","last":95,"now":94.38888888888889,"value":-0.6111111111111143,"text":"-0.6"},{"rank":5,"user":"渡邉","last":95,"now":96.13333333333334,"value":1.13333333333334,"text":"1.1"},{"rank":6,"user":"正本","last":100.81818181818181,"now":103.6,"value":2.7818181818181813,"text":"2.8"}],"finalScores":[{"user":"近藤","score":92},{"user":"松本","score":97},{"user":"正本","score":112},{"user":"内藤","score":119}],"moves":[{"user":"渡邉","before":{"rank":5,"user":"渡邉","count":15,"value":80.21333333333335,"text":"80.2"},"after":{"rank":4,"user":"渡邉","count":15,"value":80.21333333333335,"text":"80.2"}},{"user":"内藤","before":{"rank":4,"user":"内藤","count":11,"value":80,"text":"80.0"},"after":{"rank":5,"user":"内藤","count":12,"value":81.33333333333333,"text":"81.3"}}]};
+/* DATA:END */
+const $ = id => document.getElementById(id), signed = v => (v > 0 ? '+' : v < 0 ? '−' : '±') + Math.abs(v).toFixed(1);
+const [first, second, , , fifth, sixth] = D.ranking, imp = D.improvement[0], [, month, day] = D.bestScore.date.split('-').map(Number);
+const ball = '希望のゴルフボール（5,000〜6,000円相当）';
+$('awards').innerHTML = [
+  ['優勝', first.user, `ハンディキャップを引いた平均 ${first.text}`, `6位の${sixth.user}さんから、昼食代のプレゼント`],
+  ['準優勝', second.user, `ハンディキャップを引いた平均 ${second.text}`, `5位の${fifth.user}さんから、昼食代のプレゼント`],
+  ['カップ名の権利', D.bestScore.user, `ベスト更新 ${D.bestScore.score}（${month}月${day}日 ${D.bestScore.course}）`, '来年のカップに名前が付く'],
+  ['パーオン率1位', D.parOn[0].user, `年間の平均 ${D.parOn[0].text}%`, ball],
+  ['平均誤差賞（最も上達した人）', imp.user, `前の年より${Math.abs(imp.value).toFixed(1)}打良い（${imp.last.toFixed(1)} → ${imp.now.toFixed(1)}）`, ball],
+  ['グロス1位', D.gross[0].user, `実際のスコアの平均 ${D.gross[0].text}`, 'カップの帯に名前を書く'],
+].map(([name, who, why, gets], i) => `<div class="award${i ? '' : ' first'}"><h3>${name}</h3><p class="who">${who}さん</p><p class="why">${why}</p><p class="gets">${gets}</p></div>`).join('');
+const LO = 60, HI = 110, at = v => (v - LO) / (HI - LO) * 100;
+$('dots').innerHTML = `<div class="r axis"><span></span><span></span><div class="track">${[60, 70, 80, 90, 100].map((v, i) => `<span style="left:${i * 20}%">${v}</span>`).join('')}</div><span class="num va">平均</span><span class="num vb">グロス</span><span class="num opt">参加</span></div>` +
+  D.ranking.map(a => { const g = D.gross.find(x => x.user === a.user); return `<div class="r"><span class="pos">${a.rank}位</span><span class="name">${a.user}</span><div class="track"><u style="left:${at(a.value)}%;width:${at(g.value) - at(a.value)}%"></u><i class="a" style="left:${at(a.value)}%"></i><i class="b" style="left:${at(g.value)}%"></i></div><span class="num va">${a.text}</span><span class="num vb">${g.text}</span><span class="num opt">${a.count}回</span></div>`; }).join('');
+const md = date => date.split('-').slice(1).map(Number).join('/');
+$('spans').innerHTML = [
+  ['1月〜6月', D.periods.before, '1月のハンディキャップ', '2025年度のスコアで計算（1月9日に固定）'],
+  ['7月〜12月', D.periods.after, '計算し直したハンディキャップ', '2026年6月までのスコアで計算'],
+].map(([when, p, name, how]) => `<div><p class="when">${when}の${p.rounds}回<small>（${md(p.from)}〜${md(p.to)}）</small></p><p class="use">${name}</p><p class="lead">${how}</p></div>`).join('');
+const half = (when, x) => `<div class="half"><small>${when}</small><b>${x.value.toFixed(1)}</b><small>${x.count}回参加</small></div>`;
+$('hcs').innerHTML = D.handicaps.map(h => `<div class="hc"><strong>${h.user}さん</strong>${half('1月〜6月', h.before)}<span class="ar"></span>${half('7月〜12月', h.after)}</div>`).join('');
+const bars = (id, rows, w, unit) => { $(id).innerHTML = rows.map(r => `<div class="${r.rank === 1 ? 'top' : ''}"><span>${r.user}</span><i style="width:${w(r)}%"></i><span class="v">${r.text}${unit}</span></div>`).join(''); };
+bars('paron', D.parOn, r => r.value / D.parOn[0].value * 100, '%');
+const zero = 70, unit = zero / -imp.value;
+$('imp').innerHTML = D.improvement.map(r => `<div class="${r.rank === 1 ? 'top' : ''}"><span>${r.user}</span><i style="--l:${r.value < 0 ? zero + r.value * unit : zero}%;--w:${Math.max(1, Math.abs(r.value) * unit)}%"></i><span class="v">${signed(r.value)}</span></div>`).join('');
+bars('gross', D.gross, r => (r.value - 80) / 27 * 100, '');
+$('gross').insertAdjacentHTML('beforeend', '<p class="lead">棒の長さは、80を超えた打数。</p>');
+$('final').innerHTML = D.finalScores.map(r => `<div class="card">${r.user}さん<b>${r.score}</b></div>`).join('');
+$('move').innerHTML = D.moves.map(m => `<div><strong>${m.user}</strong><span><b>${m.before.rank}位</b> ${m.before.text}</span><span class="ar"></span><span><b>${m.after.rank}位</b> ${m.after.text}</span></div>`).join('');
+}
+</script>
+</body>
+</html>
