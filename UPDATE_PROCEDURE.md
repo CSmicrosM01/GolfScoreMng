@@ -22,9 +22,10 @@
 ✅ index.html      - パーオン入力フィールド、新ランキング表示、HC更新ボタン、2026ルール更新
 ✅ app.js          - パーオン保存、新ランキング計算、HC手動更新機能、アルバトロス対応
 ✅ styles.css      - スコア変化の色分けスタイル追加
-✅ config.json     - ハンディキャップ更新日時フィールド追加（自動）
 ✅ lambda/index.mjs - アルバトロス対応（既に実装済み）
 ```
+
+**注意**: `config.json` と `data-YYYY.json` には、アプリから保存した本番の値が入っています。手元のファイルで置き換えないでください（ハンディキャップやスコアが古い値に戻ります）。
 
 ### 2. S3バケットへのアップロード
 
@@ -38,7 +39,6 @@ export BUCKET_NAME=score-manage-micros
 aws s3 cp index.html s3://${BUCKET_NAME}/index.html --content-type "text/html; charset=utf-8"
 aws s3 cp app.js s3://${BUCKET_NAME}/app.js --content-type "application/javascript; charset=utf-8"
 aws s3 cp styles.css s3://${BUCKET_NAME}/styles.css --content-type "text/css; charset=utf-8"
-aws s3 cp config.json s3://${BUCKET_NAME}/config.json --content-type "application/json; charset=utf-8"
 
 # アップロード確認
 aws s3 ls s3://${BUCKET_NAME}/ --human-readable
@@ -55,7 +55,6 @@ aws s3 ls s3://${BUCKET_NAME}/ --human-readable
      - `index.html`
      - `app.js`
      - `styles.css`
-     - `config.json`
    - 「アップロード」をクリック
 
 3. **既存ファイルの上書き確認**
@@ -63,23 +62,20 @@ aws s3 ls s3://${BUCKET_NAME}/ --human-readable
 
 ### 3. Lambda関数の更新
 
-**Lambda関数（lambda/index.mjs）を更新してください**
-
-アルバトロス機能追加のため、Lambda関数を更新する必要があります。
+`lambda/index.mjs` か `lambda/validate.mjs` を変えたときに更新します。**2つのファイルを必ず一緒に置きます**（片方だけだと、読み込みも保存も止まります）。画面のファイルも変えたときは、画面を先に、Lambda を後に置きます。
 
 #### Lambda関数の更新手順
 
 1. **Lambda関数のコードを更新**
    - AWSマネジメントコンソール → Lambda → 該当関数を選択
-   - コードエディタで `index.mjs` を開く
-   - `lambda/index.mjs` の内容で上書き（特に195行目に `albatrosses: []` 追加）
+   - コードエディタで `index.mjs` と `validate.mjs` を開き（無ければ作る）、`lambda/` の同じ名前のファイルの内容で上書き
    - 「Deploy」をクリック
 
 2. **または、AWS CLIで更新**
    ```bash
-   # lambda/index.mjsをzip化
+   # 2つのファイルをzip化
    cd lambda
-   zip function.zip index.mjs
+   zip function.zip index.mjs validate.mjs
 
    # Lambda関数を更新
    aws lambda update-function-code \
@@ -116,7 +112,41 @@ aws s3 ls s3://${BUCKET_NAME}/ --human-readable
      - [ ] 各賞の内容（1位⇔6位、2位⇔5位）
      - [ ] 特別賞（パーオン率、平均誤差賞）
 
-### 5. トラブルシューティング
+### 5. 以前の版に戻す
+
+2026-12-29 から、S3 はファイルを上書き・削除しても以前の版を残します。スコアや設定が消えたり、おかしくなったりしたときは、次の手順で戻します。
+
+```bash
+# 1. 版の一覧を見る（新しい順。戻したい日時の VersionId を選ぶ。日時は日本時間より9時間遅い）
+aws s3api list-object-versions --bucket score-manage-micros --prefix data-2026.json \
+  --query 'Versions[].[LastModified,Size,VersionId]' --output table
+
+# 2. 中身を手元に取り出して確かめる
+aws s3api get-object --bucket score-manage-micros --key data-2026.json --version-id <VersionId> restore.json
+
+# 3. 確かめた中身を、新しい版として置く（今の版も以前の版として残る）
+aws s3 cp restore.json s3://score-manage-micros/data-2026.json --content-type "application/json"
+```
+
+### 6. トラブルシューティング
+
+#### 「保存できませんでした」と出る場合
+
+データが決まりから外れています。画面に出た理由のとおりに直して、もう一度保存してください（決まりは README の「保存できるデータの決まり」）。
+
+#### 保存・削除したときに出る、ほかの知らせ
+
+| 知らせ | 意味と、すること |
+|---|---|
+| まだ保存されていません | 届いていない。電波のよい所で、もう一度同じボタンを押す |
+| 今回は送っていません | 保存先を読み込めなかった。電波のよい所で、もう一度同じボタンを押す |
+| 保存できたかどうかを確かめられませんでした | 届いたかどうかが分からない。もう一度同じボタンを押す（同じ回が2つになることはない） |
+| ほかの人の保存と重なり、保存できませんでした | 少し待ってから、もう一度同じボタンを押す |
+| 前に押したときの内容は、保存できていました | 日付やコース名を直したいだけなら「キャンセル」を押し、スコア一覧の「編集」から直す |
+| ほかの人が先に変えています | 今の内容が出し直されるので、確かめてから、もう一度押す |
+| 画面が古いため、保存しませんでした | アプリを一度閉じて、開き直す |
+
+画面のファイルを変えた後は、メンバーに、アプリを一度閉じて開き直してもらいます。開いたままの前の画面は、前の動きのままです。
 
 #### キャッシュクリア
 ブラウザのキャッシュが残っている場合、古いファイルが表示される可能性があります。
@@ -189,6 +219,9 @@ aws s3 ls s3://${BUCKET_NAME}/ --human-readable
 
 | 日付 | バージョン | 内容 |
 |------|-----------|------|
+| 2026-12-29 | - | 保存の前にデータを確かめる。S3 に以前の版を残す |
+| 2026-12-29 | - | 保存と削除の不具合を直す（削除の確認が2回出る、年をまたぐ、電波が悪い、古い画面、読み込みの失敗） |
+| 2026-12-29 | - | 何人かが同時に保存しても、それぞれの分が残るようにする |
 | 2026-01-09 | v2.2.0 | パーオン率Par3/Par4/Par5別入力、ランキング表示条件変更、正本杯デフォルト |
 | 2026-01-08 | v2.1.0 | 2026年度ルール対応、パーオン率ランキング、平均スコア変化ランキング、HC手動更新、アルバトロス |
 | 2026-01-08 | v2.0.0 | WHS自動計算機能実装 |

@@ -23,21 +23,21 @@
 
 ## デプロイ手順
 
-### 1. Lambda 関数の更新（必須・1回のみ）
+### 1. Lambda 関数の更新（`lambda/` を変えたとき）
 
-`group` パラメータ対応版の `lambda/index.mjs` を反映する。
+`lambda/index.mjs` と `lambda/validate.mjs` を**必ず一緒に**反映する。片方だけだと、既存版も含めて読み込みも保存も止まる。
 
 ```bash
 cd lambda
-zip function.zip index.mjs
+zip function.zip index.mjs validate.mjs
 aws lambda update-function-code \
   --function-name <関数名> \
   --zip-file fileb://function.zip
 ```
 
-またはコンソール（Lambda → 該当関数 → index.mjs を上書き → Deploy）。
+またはコンソール（Lambda → 該当関数 → index.mjs と validate.mjs を上書き → Deploy）。
 
-※ 後方互換のため、既存版はそのまま動作する（先に Lambda を更新してよい）。
+※ 画面のファイルも変えたときは、画面を先に、Lambda を後に置く。
 
 ### 2. フロントファイルのアップロード
 
