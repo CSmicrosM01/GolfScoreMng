@@ -350,16 +350,21 @@ function calculateNextHandicap(user, year) {
 }
 
 // ===== Lambda API関数 =====
-// 設定ファイルを取得
-async function fetchConfig() {
+// 設定ファイルを読む。version は、読んだ後にほかの人が変えていないかを、保存先で確かめるための印
+async function loadConfig() {
     try {
         const response = await fetch(`${LAMBDA_FUNCTION_URL}?action=config&t=${Date.now()}`);
         if (!response.ok) throw new Error('設定取得エラー');
-        return await response.json();
+        const { version, ...data } = await response.json();
+        return { data, version };
     } catch (error) {
         console.warn('設定取得エラー:', error);
         return null;
     }
+}
+
+async function fetchConfig() {
+    return (await loadConfig())?.data || null;
 }
 
 // 利用可能な年度一覧を取得。読めなければ null（まだ1つも年度が無いときの [] と区別する）
@@ -376,17 +381,21 @@ async function fetchAvailableYears() {
     }
 }
 
-// 特定年度のデータを取得
-async function fetchYearData(year) {
+// 特定年度のデータを読む。version は loadConfig と同じ
+async function loadYearData(year) {
     try {
         const response = await fetch(`${LAMBDA_FUNCTION_URL}?year=${year}&t=${Date.now()}`);
         if (!response.ok) throw new Error('年度データ取得エラー');
-        const data = await response.json();
-        return data?.cupName === SERVER_DEFAULT_CUP_NAME ? { ...data, cupName: getDefaultCupName(year) } : data;
+        const { version, ...data } = await response.json();
+        return { data: data.cupName === SERVER_DEFAULT_CUP_NAME ? { ...data, cupName: getDefaultCupName(year) } : data, version };
     } catch (error) {
         console.warn(`${year}年データ取得エラー:`, error);
         return null;
     }
+}
+
+async function fetchYearData(year) {
+    return (await loadYearData(year))?.data || null;
 }
 
 // 保存を断られた理由（データがおかしいとき）を返す。通信やサーバーの失敗のときは空
@@ -396,7 +405,7 @@ async function readRefusal(response) {
     return body?.error || '入力した内容を確かめてください';
 }
 
-// 年度データを保存し、{ saved: 保存できたか, refusal: 断られた理由 } を返す
+// 年度データを保存し、{ saved: 保存できたか, refusal: 断られた理由, isOverlapped: ほかの人の保存と重なったか } を返す
 async function saveYearDataToLambda(year, data) {
     try {
         console.log('Lambda送信データ:', data); // デバッグ用
@@ -408,7 +417,7 @@ async function saveYearDataToLambda(year, data) {
         if (!response.ok) {
             const refusal = await readRefusal(response);
             console.error('年度データ保存エラー:', response.status, refusal);
-            return { saved: false, refusal };
+            return { saved: false, refusal, isOverlapped: response.status === 409 };
         }
         console.log(`${year}年データを保存しました`);
         return { saved: true, refusal: '' };
@@ -429,7 +438,7 @@ async function saveConfigToLambda(config) {
         if (!response.ok) {
             const refusal = await readRefusal(response);
             console.error('設定保存エラー:', response.status, refusal);
-            return { saved: false, refusal };
+            return { saved: false, refusal, isOverlapped: response.status === 409 };
         }
         console.log('設定を保存しました');
         return { saved: true, refusal: '' };
@@ -443,7 +452,7 @@ async function saveConfigToLambda(config) {
 const isSameRound = (a, b) => a.date === b.date && a.course === b.course;
 const achievementKey = (item) => `${item.user}_${item.date}_${item.course}_${item.hole}`;
 
-// 変更を年度データに重ねる。決まりは保存先 (lambda/index.mjs の saveYearData) と同じにする
+// 変更を年度データに重ねる。決まりは保存先 (lambda/index.mjs の applyYearChange) と同じにする
 function applyYearChange(yearData, change) {
     const kept = (yearData.rounds || []).filter(round => !change.deleteRound || !isSameRound(round, change.deleteRound));
     const changed = change.rounds || [];
@@ -475,28 +484,47 @@ function isChangeSaved(yearData, change) {
     return isDeleted && hasScores && hasAchievements && (!cupName || yearData.cupName === cupName);
 }
 
+// ほかの人の保存と重なったときに、最新の内容から作り直して送る回数
+const MAX_SAVE_TRIES = 5;
+
+// 年度データの変更を1回送り、{ saved: 保存できたか, latest: 保存した後の内容, isOverlapped: 重なったか } を返す。
+// 重なったとき以外の失敗は、ここで知らせる
+async function sendYearChange(year, change) {
+    const { saved, refusal, isOverlapped } = await saveYearDataToLambda(year, { year, rounds: [], ...change });
+    if (refusal) {
+        showSaveRefusal(refusal);
+        return { saved: false };
+    }
+    // 中身を比べて決めない。削除する回の名前をほかの人が変えたときに、削除できたように見えてしまう
+    if (isOverlapped) return { saved: false, isOverlapped };
+
+    const latest = await fetchYearData(year);
+    // 電波が悪いと、保存はできたのに返事だけが戻らないことがある
+    if (saved || (latest && isChangeSaved(latest, change))) return { saved: true, latest };
+    showSaveFailure(latest ? 'notSaved' : 'unknown');
+    return { saved: false };
+}
+
 // 年度データの変更を保存し、保存できたかを返す。
 // 送るのは変えた分だけ。年度の全部を送ると、開いたままの古い画面から保存したときに、ほかの人の訂正や削除が元に戻る。
 // 手元のデータは、保存できてから変える。保存できなければ何も変わらないので、直すか、もう一度押せば送り直せる。
-async function saveYearChange(year, change) {
+// buildChange は送る内容を返す（やめるときは null）。ほかの人の保存と重なったら、もう一度呼んで作り直す
+async function saveYearChange(year, buildChange) {
     const useLambda = USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL;
-    let latest = null;
-    if (useLambda) {
-        const { saved, refusal } = await saveYearDataToLambda(year, { year, rounds: [], ...change });
-        if (refusal) {
-            showSaveRefusal(refusal);
-            return false;
-        }
-        latest = await fetchYearData(year);
-        // 電波が悪いと、保存はできたのに返事だけが戻らないことがある
-        if (!saved && !(latest && isChangeSaved(latest, change))) {
-            showSaveFailure(latest ? 'notSaved' : 'unknown');
-            return false;
-        }
+    let change = null;
+    let result = { isOverlapped: true };
+    for (let count = 1; count <= MAX_SAVE_TRIES && result.isOverlapped; count++) {
+        change = await buildChange();
+        if (!change) return false;
+        result = useLambda ? await sendYearChange(year, change) : { saved: true };
+    }
+    if (!result.saved) {
+        if (result.isOverlapped) showSaveFailure('overlapped');
+        return false;
     }
 
     // 保存した後の読み直しに失敗しても、保存した内容は手元に出す
-    const yearData = latest || applyYearChange(appState.yearData[year] || getEmptyYearData(year), change);
+    const yearData = result.latest || applyYearChange(appState.yearData[year] || getEmptyYearData(year), change);
     appState.yearData = { ...appState.yearData, [year]: yearData };
     if (!appState.availableYears.includes(year)) {
         appState.availableYears = [...appState.availableYears, year].sort((a, b) => a - b);
@@ -522,33 +550,39 @@ function mergeFixedHandicaps(saved = {}, mine = {}) {
     }));
 }
 
-// 設定を保存し、保存できたかを返す。change は、今の設定を受け取って、変えた後の設定を返す
+// 保存の元にする設定を読む。読めなければ null
+// 保存は設定全体の上書きになる。開いたままの古い画面から保存しても、ほかの人が固定した年度の値や
+// 足したコース名を消さないように、直前に読み直した設定に、変える分だけを重ねる
+async function loadConfigToSave() {
+    const latest = await loadConfig();
+    if (!latest) return null;
+    const { data, version } = latest;
+    const mine = appState.config;
+    const handicapsByYear = data.handicapsByYear
+        ? { handicapsByYear: mergeFixedHandicaps(data.handicapsByYear, mine.handicapsByYear) }
+        : {};
+    return { config: { ...mine, ...data, ...handicapsByYear }, version };
+}
+
+// 設定を保存し、保存できたかを返す。change は、今の設定を受け取って、変えた後の設定を返す。
+// ほかの人の保存と重なったら、最新の設定を読み直して、もう一度 change を重ねる
 async function saveConfig(change = (config) => config) {
     const useLambda = USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL;
-    let config = appState.config;
-
-    // 保存は設定全体の上書きになる。開いたままの古い画面から保存しても、ほかの人が固定した年度の値や
-    // 足したコース名を消さないように、直前に読み直した設定に、変える分だけを重ねる
-    if (useLambda) {
-        const latest = await fetchConfig();
-        if (!latest) {
+    let config = null;
+    let result = { isOverlapped: true };
+    for (let count = 1; count <= MAX_SAVE_TRIES && result.isOverlapped; count++) {
+        const base = useLambda ? await loadConfigToSave() : { config: appState.config };
+        if (!base) {
             showSaveFailure('notSent');
             return false;
         }
-        const handicapsByYear = latest.handicapsByYear
-            ? { handicapsByYear: mergeFixedHandicaps(latest.handicapsByYear, config.handicapsByYear) }
-            : {};
-        config = { ...config, ...latest, ...handicapsByYear };
+        config = change(base.config);
+        result = useLambda ? await saveConfigToLambda({ ...config, baseVersion: base.version }) : { saved: true };
     }
-    config = change(config);
-
-    if (useLambda) {
-        const { saved, refusal } = await saveConfigToLambda(config);
-        if (!saved) {
-            if (refusal) showSaveRefusal(refusal);
-            else showSaveFailure('unknown');
-            return false;
-        }
+    if (!result.saved) {
+        if (result.refusal) showSaveRefusal(result.refusal);
+        else showSaveFailure(result.isOverlapped ? 'overlapped' : 'unknown');
+        return false;
     }
     appState.config = config;
     localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
@@ -587,15 +621,17 @@ function showSaveRefusal(refusal) {
     alert(`保存できませんでした。\n\n${refusal}`);
 }
 
-// 通信の失敗の知らせ。前に押した分が保存できていることもあるため、確かめたことだけを伝える
+// 保存できなかったときの知らせ。前に押した分が保存できていることもあるため、確かめたことだけを伝える
+const CHECK_NETWORK = 'ネットワーク接続を確認し、つながってから、もう一度同じボタンを押してください。';
 const SAVE_FAILURES = {
-    notSaved: 'S3への保存に失敗しました。まだ保存されていません。',
-    unknown: '通信に失敗し、保存できたかどうかを確かめられませんでした。',
-    notSent: '通信に失敗し、保存先の最新の内容を読み込めなかったため、今回は送っていません。'
+    notSaved: `S3への保存に失敗しました。まだ保存されていません。\n\n${CHECK_NETWORK}`,
+    unknown: `通信に失敗し、保存できたかどうかを確かめられませんでした。\n\n${CHECK_NETWORK}`,
+    notSent: `通信に失敗し、保存先の最新の内容を読み込めなかったため、今回は送っていません。\n\n${CHECK_NETWORK}`,
+    overlapped: 'ほかの人の保存と重なり、保存できませんでした。\n\n少し待ってから、もう一度同じボタンを押してください。'
 };
 
 function showSaveFailure(kind) {
-    alert(`${SAVE_FAILURES[kind]}\n\nネットワーク接続を確認し、つながってから、もう一度同じボタンを押してください。`);
+    alert(SAVE_FAILURES[kind]);
 }
 
 // S3へのアップロード通知
@@ -1628,7 +1664,7 @@ async function saveMyScore() {
     if (!await confirmAnotherRound(attempts, selectedYear, round, clearMyInputs)) return;
 
     // 保存できなかったときは、直して送り直せるように入力を残す
-    if (!await saveYearChange(selectedYear, { rounds: [round] })) return;
+    if (!await saveYearChange(selectedYear, () => ({ rounds: [round] }))) return;
 
     clearMyInputs();
     updateAllViews();
@@ -1719,13 +1755,14 @@ function editRound(index, year) {
 }
 
 // 編集している回の、保存先の最新の内容を探す。candidates は、あり得る日付とコース名を、確かな順に並べたもの。
-// 無ければ、知らせて編集を終える
+// 無ければ、知らせて編集を終える。version は、この内容を元に作った変更を送るときに、baseVersion として付ける
 async function findLatestRound(year, candidates) {
-    const latest = USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL ? await fetchYearData(year) : appState.yearData[year];
-    if (!latest) {
+    const loaded = USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL ? await loadYearData(year) : { data: appState.yearData[year] };
+    if (!loaded?.data) {
         showSaveFailure('notSent');
         return null;
     }
+    const { data: latest, version } = loaded;
     const current = candidates.map(target => latest.rounds.find(round => isSameRound(round, target))).find(Boolean);
     if (!current) {
         alert('この回は、もう削除されているか、ほかの人が先に日付かコース名を変えています。スコア一覧で今の内容を確かめてください。');
@@ -1734,7 +1771,23 @@ async function findLatestRound(year, candidates) {
         updateAllViews();
         return null;
     }
-    return { latest, current };
+    return { latest, current, version };
+}
+
+// 回を削除する内容を作る。known は、この画面で見た内容。
+// 見ていない内容まで消さないように、ほかの人が変えていたら、今の内容を出し直して null を返す
+async function buildDeleteChange(year, known) {
+    const found = await findLatestRound(year, known);
+    if (!found) return null;
+    const { latest, current, version } = found;
+    if (!known.some(item => USERS.every(user => isSameScore(item.scores[user], current.scores[user])))) {
+        alert('この回のスコアは、ほかの人が先に変えています。今の内容を出し直すので、確かめてから、もう一度「削除」を押してください。');
+        appState.yearData = { ...appState.yearData, [year]: latest };
+        startBulkInput({ year, round: current });
+        updateAllViews();
+        return null;
+    }
+    return { baseVersion: version, deleteRound: { date: current.date, course: current.course } };
 }
 
 async function deleteRound() {
@@ -1744,19 +1797,8 @@ async function deleteRound() {
 
     if (!confirm(`このラウンドを削除しますか？\n\n${round.date} ${round.course}`)) return;
 
-    // この画面で見ていない内容まで消さないように、ほかの人が変えていないかを先に確かめる
     const known = [round, ...bulkAttempts.map(attempt => attempt.round)];
-    const found = await findLatestRound(year, known);
-    if (!found) return;
-    const { latest, current } = found;
-    if (!known.some(item => USERS.every(user => isSameScore(item.scores[user], current.scores[user])))) {
-        alert('この回のスコアは、ほかの人が先に変えています。今の内容を出し直すので、確かめてから、もう一度「削除」を押してください。');
-        appState.yearData = { ...appState.yearData, [year]: latest };
-        startBulkInput({ year, round: current });
-        updateAllViews();
-        return;
-    }
-    if (!await saveYearChange(year, { deleteRound: { date: current.date, course: current.course } })) return;
+    if (!await saveYearChange(year, () => buildDeleteChange(year, known))) return;
 
     startBulkInput();
     updateAllViews();
@@ -1789,7 +1831,7 @@ async function buildEditChange({ year, round: original }, attempts, edited) {
     const sentRounds = attempts.map(attempt => attempt.round);
     const found = await findLatestRound(year, [original, ...sentRounds, edited]);
     if (!found) return null;
-    const { current } = found;
+    const { current, version } = found;
     // 前に押したときの値が、返事が戻らなかっただけで保存できていたら、元の値に戻すことも変更になる。
     // 届いていなければ変更に数えない。数えると、その間にほかの人が入れた点を消してしまう
     const isTouched = (user) => !isSameScore(original.scores[user], edited.scores[user])
@@ -1798,6 +1840,7 @@ async function buildEditChange({ year, round: original }, attempts, edited) {
         .map(user => [user, isTouched(user) ? edited.scores[user] : current.scores[user]])
         .filter(([, score]) => score);
     return {
+        baseVersion: version,
         deleteRound: { date: current.date, course: current.course },
         rounds: [{ ...edited, scores: Object.fromEntries(scores) }]
     };
@@ -1812,17 +1855,18 @@ async function buildNewChange(attempts, year, round) {
         .filter(([user]) => !round.scores[user]);
     if (withdrawn.length === 0) return { rounds: [round] };
 
-    const latest = await fetchYearData(year);
+    const latest = await loadYearData(year);
     if (!latest) {
         showSaveFailure('notSent');
         return null;
     }
     // 送ったときと違う点は、ほかの人が入れ直したものなので残す
-    const current = latest.rounds.find(item => isSameRound(item, round))?.scores || {};
+    const current = latest.data.rounds.find(item => isSameRound(item, round))?.scores || {};
     const isWithdrawn = (user) => withdrawn.some(([name, score]) => name === user && isSameScore(score, current[user]));
     if (!Object.keys(current).some(isWithdrawn)) return { rounds: [round] };
     const kept = Object.entries(current).filter(([user]) => !isWithdrawn(user));
     return {
+        baseVersion: latest.version,
         deleteRound: { date: round.date, course: round.course },
         rounds: [{ ...round, scores: { ...Object.fromEntries(kept), ...round.scores } }]
     };
@@ -1861,9 +1905,11 @@ async function saveScore() {
     // 特別達成は新規・編集どちらでも追加可能。待つ間に別の回を開かれても混ざらないように、先に読んでおく
     const achievements = readAchievementInputs(date, course);
     if (!editing && !await confirmAnotherRound(attempts, year, round, startBulkInput)) return;
-    const change = editing ? await buildEditChange(editing, attempts, round) : await buildNewChange(attempts, year, round);
-    if (!change) return;
-    if (!await saveYearChange(year, { ...change, ...achievements })) return;
+    const buildChange = async () => {
+        const change = editing ? await buildEditChange(editing, attempts, round) : await buildNewChange(attempts, year, round);
+        return change && { ...change, ...achievements };
+    };
+    if (!await saveYearChange(year, buildChange)) return;
 
     // 待つ間に別の回の編集を始めていたら、そちらはそのまま続けてもらう
     if (appState.editing !== editing) return;
@@ -2068,7 +2114,7 @@ async function saveCupName() {
         alert('カップ名を入力してください');
         return;
     }
-    if (!await saveYearChange(appState.currentYear, { cupName })) return;
+    if (!await saveYearChange(appState.currentYear, () => ({ cupName }))) return;
 
     updateAllViews();
     alert('カップ名を保存しました');
@@ -2247,7 +2293,7 @@ function importData(e) {
             if (importedData.year && importedData.rounds) {
                 const proceed = confirm(`${importedData.year}年のデータをインポートしますか？`);
                 if (proceed) {
-                    const saved = await saveYearChange(importedData.year, importedData);
+                    const saved = await saveYearChange(importedData.year, () => importedData);
                     updateAllViews();
                     if (saved) alert('データをインポートしました');
                 }
@@ -2260,12 +2306,12 @@ function importData(e) {
                     // （取り込むと、2026年に固定した値が置き換わり、確定した順位が変わる）
                     const results = [];
                     for (const year of Object.keys(importedData.years)) {
-                        results.push(await saveYearChange(parseInt(year), {
+                        results.push(await saveYearChange(parseInt(year), () => ({
                             rounds: importedData.years[year].rounds || [],
                             holeInOnes: importedData.years[year].holeInOnes || [],
                             eagles: importedData.years[year].eagles || [],
                             cupName: importedData.cupNames?.[year] || getDefaultCupName(year)
-                        }));
+                        })));
                     }
 
                     updateAllViews();

@@ -7,6 +7,15 @@ const s3Client = new S3Client({ region: process.env.AWS_REGION });
 const BUCKET_NAME = process.env.BUCKET_NAME;
 const CONFIG_FILE_KEY = 'config.json';
 
+// ほかの人の保存と重なったときに、読み直してやり直す回数と、その間に待つ長さ。
+// 1回の重なりで必ず誰か1人は書けるため、6人が一斉に保存しても足りる
+const MAX_WRITES = 10;
+const RETRY_WAIT_MS = 30;
+// 重なったときに S3 が返す失敗。404 は、読んだ後でファイルが消されたとき
+const OVERLAP_STATUSES = [404, 409, 412];
+// まだファイルが無いことを表す印
+const NO_FILE = '';
+
 // グループ別データ分離: group パラメータ指定時は S3 キーに「{group}/」プレフィックスを付け、
 // 既存データ(バケット直下)と競合しない別ファイルを読み書きする。
 // 例: group=kondo → kondo/config.json, kondo/data-2026.json
@@ -91,11 +100,11 @@ export const handler = async (event) => {
             // アクション別の処理
             if (action === 'config') {
                 // 設定ファイルを取得
-                const config = await getConfig(group);
+                const { data, version } = await getConfig(group);
                 return {
                     statusCode: 200,
                     headers,
-                    body: JSON.stringify(config)
+                    body: JSON.stringify(isSurveyGroup(group) ? data : { ...data, version })
                 };
             } else if (action === 'years') {
                 // 利用可能な年度一覧を取得
@@ -111,11 +120,11 @@ export const handler = async (event) => {
                     throw invalid('年度は4桁の数字で指定してください');
                 }
                 // 特定年度のデータを取得
-                const data = await getYearData(year, group);
+                const { data, version } = await getYearData(year, group);
                 return {
                     statusCode: 200,
                     headers,
-                    body: JSON.stringify(data)
+                    body: JSON.stringify({ ...data, version })
                 };
             } else {
                 // 年度指定なしの場合はエラー
@@ -132,8 +141,12 @@ export const handler = async (event) => {
 
             if (action === 'config') {
                 // 設定ファイルを保存
-                const config = isSurveyGroup(group) ? bodyData : keepFixedHandicaps(await getConfig(group), bodyData);
-                await saveConfig(config, group);
+                if (isSurveyGroup(group)) {
+                    // 1人に1つのファイルで、いつも本人の最後の回答に置き換える
+                    await writeJson(configKey(group), bodyData);
+                } else {
+                    await saveConfig(bodyData, group);
+                }
                 return {
                     statusCode: 200,
                     headers,
@@ -163,10 +176,10 @@ export const handler = async (event) => {
             body: JSON.stringify({ error: '不正なリクエストです' })
         };
     } catch (error) {
-        if (error.statusCode === 400) {
+        if ([400, 409].includes(error.statusCode)) {
             console.warn('受け付けなかった要求:', error.message);
             return {
-                statusCode: 400,
+                statusCode: error.statusCode,
                 headers,
                 body: JSON.stringify({ error: error.message })
             };
@@ -181,37 +194,69 @@ export const handler = async (event) => {
     }
 };
 
-// 設定ファイルを取得
-async function getConfig(group = '') {
+// ===== ファイルの読み書き =====
+const configKey = (group) => `${keyPrefix(group)}${CONFIG_FILE_KEY}`;
+const yearKey = (year, group) => `${keyPrefix(group)}data-${year}.json`;
+
+// ファイルを読む。version は、その後にほかの人が変えていないかを確かめるための印
+async function readJson(key, empty) {
     try {
-        const command = new GetObjectCommand({
-            Bucket: BUCKET_NAME,
-            Key: `${keyPrefix(group)}${CONFIG_FILE_KEY}`
-        });
-        const response = await s3Client.send(command);
-        const data = await response.Body.transformToString();
-        return JSON.parse(data);
+        const response = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET_NAME, Key: key }));
+        return { data: JSON.parse(await response.Body.transformToString()), version: response.ETag };
     } catch (error) {
-        if (error.name === 'NoSuchKey') {
-            // 設定ファイルがない場合はデフォルト値を返す
-            return {
-                availableYears: [],
-                handicaps: { ...groupDefaults(group).handicaps }
-            };
-        }
+        if (error.name === 'NoSuchKey') return { data: empty, version: NO_FILE };
         throw error;
     }
 }
 
-// 設定ファイルを保存
-async function saveConfig(config, group = '') {
-    const command = new PutObjectCommand({
+async function writeJson(key, data, condition = {}) {
+    await s3Client.send(new PutObjectCommand({
         Bucket: BUCKET_NAME,
-        Key: `${keyPrefix(group)}${CONFIG_FILE_KEY}`,
-        Body: JSON.stringify(config, null, 2),
-        ContentType: 'application/json'
+        Key: key,
+        Body: JSON.stringify(data, null, 2),
+        ContentType: 'application/json',
+        ...condition
+    }));
+}
+
+// 読んだときのままなら書き、書けたかを返す
+async function writeIfUnchanged(key, data, version) {
+    try {
+        await writeJson(key, data, version === NO_FILE ? { IfNoneMatch: '*' } : { IfMatch: version });
+        return true;
+    } catch (error) {
+        if (OVERLAP_STATUSES.includes(error.$metadata?.httpStatusCode)) return false;
+        throw error;
+    }
+}
+
+// 読んで、変えて、書く。読んでから書くまでの間にほかの人が保存していたら、その内容を読み直してからやり直す。
+// 確かめずに書くと、ほぼ同時に保存した人の片方の分が、「保存しました」と出たのに消えてしまう。
+// baseVersion は、画面が送る内容の元にしたデータの印。変わっていたら、画面で作り直してもらう
+async function updateJson({ key, read, change, baseVersion }) {
+    for (let count = 1; count <= MAX_WRITES; count++) {
+        const { data, version } = await read();
+        if (baseVersion !== undefined && baseVersion !== version) break;
+        const changed = change(data);
+        if (changed === data || await writeIfUnchanged(key, changed, version)) return;
+        await new Promise(resolve => setTimeout(resolve, Math.random() * RETRY_WAIT_MS * count));
+    }
+    throw Object.assign(new Error('ほかの人の保存と重なり、保存できませんでした。もう一度保存してください'), { statusCode: 409 });
+}
+
+// 設定ファイルを取得。まだ無ければ初期値
+function getConfig(group = '') {
+    return readJson(configKey(group), { availableYears: [], handicaps: { ...groupDefaults(group).handicaps } });
+}
+
+// 設定ファイルを保存。version は、前の版の画面が送り返してくる古い印なので捨てる（比べると、2回目から保存できなくなる）
+function saveConfig({ baseVersion, version, ...config }, group = '') {
+    return updateJson({
+        key: configKey(group),
+        read: () => getConfig(group),
+        change: (current) => keepFixedHandicaps(current, config),
+        baseVersion
     });
-    await s3Client.send(command);
 }
 
 // 利用可能な年度一覧を取得
@@ -242,64 +287,41 @@ async function getAvailableYears(group = '') {
     }
 }
 
-// 特定年度のデータを取得
-async function getYearData(year, group = '') {
-    try {
-        const command = new GetObjectCommand({
-            Bucket: BUCKET_NAME,
-            Key: `${keyPrefix(group)}data-${year}.json`
-        });
-        const response = await s3Client.send(command);
-        const data = await response.Body.transformToString();
-        return JSON.parse(data);
-    } catch (error) {
-        if (error.name === 'NoSuchKey') {
-            // ファイルがない場合は空のデータを返す
-            return {
-                year: parseInt(year),
-                rounds: [],
-                holeInOnes: [],
-                eagles: [],
-                albatrosses: [],
-                cupName: defaultCupName(group, year)
-            };
-        }
-        throw error;
-    }
+// 特定年度のデータを取得。まだ無ければ空のデータ
+function getYearData(year, group = '') {
+    return readJson(yearKey(year, group), {
+        year: parseInt(year),
+        rounds: [],
+        holeInOnes: [],
+        eagles: [],
+        albatrosses: [],
+        cupName: defaultCupName(group, year)
+    });
 }
 
 // 年度別データを保存（既存データとマージ）
-async function saveYearData(year, newData, group = '') {
-    // 既存データを取得
-    let existingData = await getYearData(year, group);
-
-    // deleteRound が指定されている場合、既存データから該当ラウンドを削除
-    // （コース名変更時に古いラウンドが残らないようにする）
-    if (newData.deleteRound) {
-        const { date, course } = newData.deleteRound;
-        if (existingData.rounds) {
-            existingData.rounds = existingData.rounds.filter(
-                r => !(r.date === date && r.course === course)
-            );
-        }
-        console.log(`削除対象ラウンド: ${date}_${course}`);
-    }
-
-    // deleteRound プロパティを除去してからマージ
-    const dataToMerge = { ...newData };
-    delete dataToMerge.deleteRound;
-
-    // データをマージ
-    const mergedData = mergeYearData(existingData, dataToMerge, group);
-    ensureYearLimits(mergedData);
-
-    const command = new PutObjectCommand({
-        Bucket: BUCKET_NAME,
-        Key: `${keyPrefix(group)}data-${year}.json`,
-        Body: JSON.stringify(mergedData, null, 2),
-        ContentType: 'application/json'
+function saveYearData(year, { baseVersion, ...change }, group = '') {
+    return updateJson({
+        key: yearKey(year, group),
+        read: () => getYearData(year, group),
+        change: (current) => {
+            const merged = applyYearChange(current, change, group);
+            ensureYearLimits(merged);
+            return merged;
+        },
+        baseVersion
     });
-    await s3Client.send(command);
+}
+
+// 送られてきた変更を、今のデータに重ねる
+function applyYearChange(existingData, { deleteRound, ...newData }, group) {
+    if (!deleteRound) return mergeYearData(existingData, newData, group);
+
+    // 先に消してから重ねる（コース名を変えたときに、古いラウンドが残らないようにする）
+    const { date, course } = deleteRound;
+    console.log(`削除対象ラウンド: ${date}_${course}`);
+    const rounds = (existingData.rounds || []).filter(r => !(r.date === date && r.course === course));
+    return mergeYearData({ ...existingData, rounds }, newData, group);
 }
 
 // 年度データをマージ（既存データを保持しつつ新データを追加・更新）
@@ -389,13 +411,12 @@ function mergeAchievements(existing, newItems) {
 }
 
 // config.jsonのavailableYearsを更新
-async function updateAvailableYears(year, group = '') {
-    const config = await getConfig(group);
-    const yearNum = parseInt(year);
-
-    if (!config.availableYears.includes(yearNum)) {
-        config.availableYears.push(yearNum);
-        config.availableYears.sort((a, b) => a - b);
-        await saveConfig(config, group);
-    }
+function updateAvailableYears(year, group = '') {
+    return updateJson({
+        key: configKey(group),
+        read: () => getConfig(group),
+        change: (config) => (config.availableYears.includes(year)
+            ? config
+            : { ...config, availableYears: [...config.availableYears, year].sort((a, b) => a - b) })
+    });
 }

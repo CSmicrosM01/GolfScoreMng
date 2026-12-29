@@ -13,11 +13,12 @@ const GROUP_MEMBERS = { '': MAIN_MEMBERS, kondo: ['近藤', '鹿中'] };
 const FIRST_YEAR = 2025;
 const LIMITS = {
     bodyLength: 200000, rounds: 100, achievements: 100, courses: 300, answers: 100, choices: 50,
-    courseName: 50, cupName: 20, answerId: 40, answerValue: 60, answerText: 1000,
+    courseName: 50, cupName: 20, answerId: 40, answerValue: 60, answerText: 1000, version: 100,
 };
-// replaceMode は、年度の全部を置き換える古い画面の印。断る理由を伝えるために残してある
-const YEAR_KEYS = ['year', 'rounds', 'holeInOnes', 'eagles', 'albatrosses', 'cupName', 'replaceMode', 'deleteRound'];
-const CONFIG_KEYS = ['availableYears', 'handicaps', 'courses', 'handicapUpdatedAt', 'courseNames', 'handicapsByYear'];
+// replaceMode は、年度の全部を置き換える古い画面の印。断る理由を伝えるために残してある。
+// baseVersion は、送る内容の元にしたデータの印。version は、前の版の画面が、読んだときの印をそのまま送り返してくるもので、使わない
+const YEAR_KEYS = ['year', 'rounds', 'holeInOnes', 'eagles', 'albatrosses', 'cupName', 'replaceMode', 'deleteRound', 'baseVersion', 'version'];
+const CONFIG_KEYS = ['availableYears', 'handicaps', 'courses', 'handicapUpdatedAt', 'courseNames', 'handicapsByYear', 'baseVersion', 'version'];
 
 export function invalid(message) {
     return Object.assign(new Error(message), { statusCode: 400 });
@@ -51,6 +52,11 @@ const isTimestamp = (value) => typeof value === 'string'
 // 日本時間の来年まで。年末に翌年の準備ができるようにする
 const lastYear = (now) => new Date(now.getTime() + 9 * 60 * 60 * 1000).getUTCFullYear() + 1;
 const isYear = (value, now) => isIntegerWithin(value, FIRST_YEAR, lastYear(now));
+
+// 今の印と比べるだけで、保存はしない
+function ensureBaseVersion(version) {
+    ensure(isOptional(version, (v) => typeof v === 'string' && v.length <= LIMITS.version), '見ていた内容の印が正しくありません');
+}
 
 function ensureKeys(value, allowed, label) {
     ensure(isObject(value), `${label}の形が正しくありません`);
@@ -143,6 +149,7 @@ export function validateYearData(data, group, now = new Date()) {
     // 古い画面が持っている内容で全部を置き換えると、その後にほかの人が入れたスコアや訂正が消える
     ensure(!data.replaceMode, '画面が古いため、保存しませんでした。アプリを一度閉じて、開き直してください');
     if (data.deleteRound !== undefined) validateDeleteRound(data.deleteRound);
+    ensureBaseVersion(data.baseVersion);
 
     ensureYearLimits(data);
     data.rounds.forEach((round, i) => validateRound(round, i, data.year, members));
@@ -190,6 +197,7 @@ function validateCourses(courses) {
 export function validateConfig(config, group, now = new Date()) {
     const members = GROUP_MEMBERS[group];
     ensureKeys(config, CONFIG_KEYS, '設定');
+    ensureBaseVersion(config.baseVersion);
     ensureList(config.availableYears, LIMITS.rounds, '年度の一覧');
     ensure(config.availableYears.every((year) => isYear(year, now)), '年度の一覧が正しくありません');
     validateHandicaps(config.handicaps, members, 'ハンディキャップ');
