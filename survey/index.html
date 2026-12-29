@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2027年ルール案アンケート</title>
+    <link rel="stylesheet" href="survey.css?v=20261229">
+</head>
+<body>
+    <header class="top">
+        <p class="cup">正本杯</p>
+        <h1>2027年ルール案アンケート</h1>
+        <p>来年のルールと、スコアアプリの改善について、みなさんの希望を聞きます。ルールの案は、どれもまだ決まっていません。</p>
+    </header>
+
+    <main>
+        <section id="who" class="screen">
+            <h2>名前を選んでください</h2>
+            <p id="who-status" role="status">回答の状況を読み込んでいます</p>
+            <button id="retry" class="sub" type="button" hidden>もう一度読み込む</button>
+            <div id="names"></div>
+            <button id="see-results" class="sub" type="button" hidden>みんなの回答を見る</button>
+            <p class="hint">だれが何を選んだかは、集計の画面に名前つきで出ます。一度送った後も、同じ名前を選べば直せます。</p>
+        </section>
+
+        <form id="form" class="screen" hidden novalidate>
+            <div class="answering">
+                <p><strong id="answering-name"></strong>の回答</p>
+                <button id="change-name" class="sub" type="button">名前を選び直す</button>
+            </div>
+            <p id="restored" class="hint" hidden></p>
+            <button id="use-saved" class="sub" type="button" hidden>書きかけを消して、送った回答に戻す</button>
+            <p class="hint" id="trial-note"></p>
+            <div id="sections"></div>
+            <div class="send">
+                <p id="progress" role="status"></p>
+                <button id="submit" class="main" type="submit">送信する</button>
+            </div>
+        </form>
+
+        <section id="results" class="screen" hidden>
+            <div class="answering">
+                <h2 id="results-title" tabindex="-1">みんなの回答</h2>
+                <button id="edit" class="sub" type="button">回答する・直す</button>
+            </div>
+            <p id="results-status" role="status"></p>
+            <div id="tally"></div>
+        </section>
+    </main>
+
+    <script src="trial-data.js?v=20261229"></script>
+    <script src="questions.js?v=20261229b"></script>
+    <script src="logic.js?v=20261229"></script>
+    <script src="survey.js?v=20261229"></script>
+</body>
+</html>
