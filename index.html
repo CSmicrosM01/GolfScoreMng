@@ -10,7 +10,7 @@
     <link rel="apple-touch-icon" href="apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
     <link rel="manifest" href="manifest.json">
-    <link rel="stylesheet" href="styles.css?v=20261229b">
+    <link rel="stylesheet" href="styles.css?v=20261229e">
 </head>
 <body>
     <!-- ログイン画面 -->
@@ -347,7 +347,7 @@
                     <div class="form-group">
                         <label for="my-input-course">コース:</label>
                         <div class="course-input-wrapper">
-                            <input type="text" id="my-input-course" placeholder="コース名を入力">
+                            <input type="text" id="my-input-course" placeholder="コース名を入力" maxlength="50">
                             <span class="course-select-arrow">&#9662;</span>
                             <select id="my-input-course-select" class="course-select-btn">
                                 <option value=""></option>
@@ -402,7 +402,7 @@
                     <div class="form-group">
                         <label for="input-course">コース:</label>
                         <div class="course-input-wrapper">
-                            <input type="text" id="input-course" placeholder="コース名を入力">
+                            <input type="text" id="input-course" placeholder="コース名を入力" maxlength="50">
                             <span class="course-select-arrow">&#9662;</span>
                             <select id="input-course-select" class="course-select-btn">
                                 <option value=""></option>
@@ -447,7 +447,7 @@
 
                 <div class="button-group">
                     <button id="save-score-btn" class="btn-primary">保存</button>
-                    <button id="delete-score-btn" class="btn-danger hidden" onclick="deleteRound()">削除</button>
+                    <button id="delete-score-btn" class="btn-danger hidden">削除</button>
                 </div>
 
                 <div class="card">
@@ -741,6 +741,6 @@
     </div>
 
     <script src="data.js?v=20260306"></script>
-    <script src="app.js?v=20261229c"></script>
+    <script src="app.js?v=20261229e"></script>
 </body>
 </html>

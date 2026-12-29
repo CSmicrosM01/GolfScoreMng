@@ -23,10 +23,12 @@ let appState = {
     availableYears: [],     // 利用可能な年度リスト
     config: null,           // 共通設定（ハンディキャップなど）
     yearData: {},           // 年度別データのキャッシュ { 2025: {...}, 2026: {...} }
-    editingRound: null,     // 編集中のラウンドのインデックス
-    editingYear: null,      // 編集中のラウンドの年度
-    editingOriginalDate: null,    // 編集中のラウンドの元の日付
-    editingOriginalCourse: null,  // 編集中のラウンドの元のコース名
+    editing: null,          // 編集中のラウンド { year: 年度, round: 編集を始めたときの内容 }
+    keepBulkInput: false,   // 一括入力に、まだ保存できていない入力が残っている
+    // 今の入力で、保存のボタンを押したときの内容 [{ year, round }]。返事が戻らず保存できたか分からないまま、
+    // 入力を直してもう一度押されることがあるため、保存できるまで覚えておく
+    bulkAttempts: [],
+    myAttempts: [],
     lastSyncTime: null,     // 最終同期時刻
     showNetScore: true      // true: ネット（HC適用）, false: グロス
 };
@@ -37,6 +39,15 @@ function withSan(name) {
     return name + 'さん';
 }
 
+// 画面の部品に差し込む文字を、記号も含めてただの文字として表示させる。
+// 保存の入り口にはログインが無く、コース名などに何が入って届くか分からない。
+// 保存先から届いた値を innerHTML に入れるときは、数のはずの項目も必ずこれを通す
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, char => HTML_ESCAPES[char]);
+}
+
 // ===== 初期化 =====
 document.addEventListener('DOMContentLoaded', () => {
     initApp();
@@ -44,7 +55,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function initApp() {
     // データ読み込み（非同期）
-    await loadData();
+    if (!await loadData()) {
+        showLoadError();
+        return;
+    }
 
     // 年度セレクタを動的に生成
     updateYearSelectors();
@@ -74,43 +88,44 @@ async function initApp() {
 }
 
 // ===== データ読み込み =====
+// 新しい年度のデータがまだ無くても選べるようにする。年をまたいで開いたままの画面でも使う
+function ensureCurrentYear() {
+    const currentYear = new Date().getFullYear();
+    if (appState.availableYears.includes(currentYear)) return;
+    appState.availableYears = [...appState.availableYears, currentYear].sort((a, b) => a - b);
+}
+
+// 保存先から読み込み、すべて読めたかを返す。
+// 一部だけ読めた状態で始めると、順位が違う値で出たり、保存を押しても何も起きなかったりするため、1つでも欠けたら始めない
+async function loadFromLambda() {
+    const config = await fetchConfig();
+    const years = await fetchAvailableYears();
+    if (!config || !years) return false;
+
+    appState.config = config;
+    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+    appState.availableYears = years;
+    ensureCurrentYear();
+
+    for (const year of appState.availableYears) {
+        const yearData = await fetchYearData(year);
+        if (!yearData) return false;
+        appState.yearData[year] = yearData;
+    }
+    appState.lastSyncTime = new Date();
+    return true;
+}
+
+function showLoadError() {
+    document.getElementById('user-buttons').innerHTML = `
+        <p class="load-error">データを読み込めませんでした。電波の状態を確かめて、もう一度読み込んでください。</p>
+        <button class="user-btn" onclick="location.reload()">もう一度読み込む</button>
+    `;
+}
+
 async function loadData() {
     // Lambda関数URL同期が有効な場合
-    if (USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL) {
-        try {
-            // 1. 設定ファイルを取得
-            const config = await fetchConfig();
-            if (config) {
-                appState.config = config;
-                localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
-            }
-
-            // 2. 利用可能な年度一覧を取得
-            const years = await fetchAvailableYears();
-            appState.availableYears = years;
-
-            // 現在の年度も追加（データがなくても選択可能にする）
-            const currentYear = new Date().getFullYear();
-            if (!appState.availableYears.includes(currentYear)) {
-                appState.availableYears.push(currentYear);
-                appState.availableYears.sort((a, b) => a - b);
-            }
-
-            // 3. 各年度のデータを取得
-            for (const year of appState.availableYears) {
-                const yearData = await fetchYearData(year);
-                if (yearData) {
-                    appState.yearData[year] = yearData;
-                }
-            }
-
-            appState.lastSyncTime = new Date();
-            console.log('Lambda関数からデータを読み込みました');
-            return;
-        } catch (error) {
-            console.warn('Lambda関数からのデータ取得に失敗:', error);
-        }
-    }
+    if (USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL) return loadFromLambda();
 
     // ローカルストレージからデータを読み込み
     const savedConfig = localStorage.getItem(CONFIG_STORAGE_KEY);
@@ -167,11 +182,8 @@ async function loadData() {
     }
 
     // 現在の年度を追加
-    const currentYear = new Date().getFullYear();
-    if (!appState.availableYears.includes(currentYear)) {
-        appState.availableYears.push(currentYear);
-        appState.availableYears.sort((a, b) => a - b);
-    }
+    ensureCurrentYear();
+    return true;
 }
 
 // デフォルト設定を取得
@@ -204,7 +216,10 @@ function getEmptyYearData(year) {
 // ===== WHS ハンディキャップ計算 =====
 // 差分スコアを計算
 function calculateDifferential(score, courseName) {
-    const courseData = appState.config.courses?.[courseName] || appState.config.courses?.["default"] || { rating: 72.0, slope: 113 };
+    // コース名が constructor のような決まった言葉でも、設定に無い値を拾わないように、設定にある名前かを確かめる
+    const courses = appState.config.courses || {};
+    const isRegistered = Object.prototype.hasOwnProperty.call(courses, courseName);
+    const courseData = (isRegistered && courses[courseName]) || courses["default"] || { rating: 72.0, slope: 113 };
     const differential = (score - courseData.rating) * (113 / courseData.slope);
     return differential;
 }
@@ -340,16 +355,17 @@ async function fetchConfig() {
     }
 }
 
-// 利用可能な年度一覧を取得
+// 利用可能な年度一覧を取得。読めなければ null（まだ1つも年度が無いときの [] と区別する）
 async function fetchAvailableYears() {
     try {
         const response = await fetch(`${LAMBDA_FUNCTION_URL}?action=years&group=${DATA_GROUP}&t=${Date.now()}`);
         if (!response.ok) throw new Error('年度一覧取得エラー');
         const data = await response.json();
-        return data.years || [];
+        // 年度は画面の部品や保存先の名前に使うため、数だけを受け取る
+        return (data.years || []).filter(Number.isInteger);
     } catch (error) {
         console.warn('年度一覧取得エラー:', error);
-        return [];
+        return null;
     }
 }
 
@@ -365,7 +381,14 @@ async function fetchYearData(year) {
     }
 }
 
-// 年度データを保存
+// 保存を断られた理由（データがおかしいとき）を返す。通信やサーバーの失敗のときは空
+async function readRefusal(response) {
+    if (response.status !== 400) return '';
+    const body = await response.json().catch(() => null);
+    return body?.error || '入力した内容を確かめてください';
+}
+
+// 年度データを保存し、{ saved: 保存できたか, refusal: 断られた理由 } を返す
 async function saveYearDataToLambda(year, data) {
     try {
         console.log('Lambda送信データ:', data); // デバッグ用
@@ -375,19 +398,19 @@ async function saveYearDataToLambda(year, data) {
             body: JSON.stringify(data)
         });
         if (!response.ok) {
-            const errorText = await response.text();
-            console.error('Lambda エラーレスポンス:', errorText);
-            throw new Error(`年度データ保存エラー: ${response.status} ${errorText}`);
+            const refusal = await readRefusal(response);
+            console.error('年度データ保存エラー:', response.status, refusal);
+            return { saved: false, refusal };
         }
         console.log(`${year}年データを保存しました`);
-        return true;
+        return { saved: true, refusal: '' };
     } catch (error) {
         console.error('年度データ保存エラー:', error);
-        return false;
+        return { saved: false, refusal: '' };
     }
 }
 
-// 設定を保存
+// 設定を保存し、saveYearDataToLambda と同じ形で結果を返す
 async function saveConfigToLambda(config) {
     try {
         const response = await fetch(`${LAMBDA_FUNCTION_URL}?action=config&group=${DATA_GROUP}`, {
@@ -395,51 +418,90 @@ async function saveConfigToLambda(config) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(config)
         });
-        if (!response.ok) throw new Error('設定保存エラー');
+        if (!response.ok) {
+            const refusal = await readRefusal(response);
+            console.error('設定保存エラー:', response.status, refusal);
+            return { saved: false, refusal };
+        }
         console.log('設定を保存しました');
-        return true;
+        return { saved: true, refusal: '' };
     } catch (error) {
         console.error('設定保存エラー:', error);
-        return false;
+        return { saved: false, refusal: '' };
     }
 }
 
 // ===== データ保存 =====
-async function saveYearData(year, options = {}) {
-    const yearData = appState.yearData[year];
-    if (!yearData) return;
+const isSameRound = (a, b) => a.date === b.date && a.course === b.course;
+const achievementKey = (item) => `${item.user}_${item.date}_${item.course}_${item.hole}`;
 
+// 変更を年度データに重ねる。決まりは保存先 (lambda/index.mjs の saveYearData) と同じにする
+function applyYearChange(yearData, change) {
+    const kept = (yearData.rounds || []).filter(round => !change.deleteRound || !isSameRound(round, change.deleteRound));
+    const changed = change.rounds || [];
+    const rounds = [
+        ...kept.map(round => {
+            const update = changed.find(item => isSameRound(item, round));
+            return update ? { ...round, scores: { ...round.scores, ...update.scores } } : round;
+        }),
+        ...changed.filter(item => !kept.some(round => isSameRound(round, item)))
+    ].sort((a, b) => a.date.localeCompare(b.date)).map((round, i) => ({ ...round, roundNumber: i + 1 }));
+
+    const achievements = Object.fromEntries(['holeInOnes', 'eagles', 'albatrosses'].map(key => {
+        const items = [...(yearData[key] || []), ...(change[key] || [])];
+        return [key, [...new Map(items.map(item => [achievementKey(item), item])).values()]];
+    }));
+    return { ...yearData, ...achievements, rounds, cupName: change.cupName || yearData.cupName };
+}
+
+// 送った変更が、もう保存先に入っているか
+function isChangeSaved(yearData, change) {
+    const { deleteRound, rounds = [], cupName } = change;
+    const find = (target) => yearData.rounds.find(round => isSameRound(round, target));
+    const isDeleted = !deleteRound || !find(deleteRound) || rounds.some(round => isSameRound(round, deleteRound));
+    // 消してから入れ直す変更（編集）では、スコアを消した人の分が残っていないことも確かめる
+    const hasScores = rounds.every(round => USERS.every(user =>
+        (!deleteRound && !round.scores[user]) || isSameScore(find(round)?.scores[user], round.scores[user])));
+    const hasAchievements = Object.keys(ACHIEVEMENT_INPUTS).every(key => (change[key] || []).every(item =>
+        (yearData[key] || []).some(saved => achievementKey(saved) === achievementKey(item))));
+    return isDeleted && hasScores && hasAchievements && (!cupName || yearData.cupName === cupName);
+}
+
+// 年度データの変更を保存し、保存できたかを返す。
+// 送るのは変えた分だけ。年度の全部を送ると、開いたままの古い画面から保存したときに、ほかの人の訂正や削除が元に戻る。
+// 手元のデータは、保存できてから変える。保存できなければ何も変わらないので、直すか、もう一度押せば送り直せる。
+async function saveYearChange(year, change) {
+    const useLambda = USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL;
+    let latest = null;
+    if (useLambda) {
+        const { saved, refusal } = await saveYearDataToLambda(year, { year, rounds: [], ...change });
+        if (refusal) {
+            showSaveRefusal(refusal);
+            return false;
+        }
+        latest = await fetchYearData(year);
+        // 電波が悪いと、保存はできたのに返事だけが戻らないことがある
+        if (!saved && !(latest && isChangeSaved(latest, change))) {
+            showSaveFailure(latest ? 'notSaved' : 'unknown');
+            return false;
+        }
+    }
+
+    // 保存した後の読み直しに失敗しても、保存した内容は手元に出す
+    const yearData = latest || applyYearChange(appState.yearData[year] || getEmptyYearData(year), change);
+    appState.yearData = { ...appState.yearData, [year]: yearData };
+    if (!appState.availableYears.includes(year)) {
+        appState.availableYears = [...appState.availableYears, year].sort((a, b) => a - b);
+    }
     // ローカルストレージに保存（互換性のため旧形式で）
     saveToLocalStorage();
 
-    // Lambda同期が有効な場合
-    if (USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL) {
-        // データを準備
-        let dataToSend = { ...yearData };
-
-        // replaceMode: 削除操作時はマージせず上書き
-        if (options.replaceMode) {
-            dataToSend.replaceMode = true;
-        }
-
-        // deleteRound: コース名変更時に元のラウンドを削除
-        if (options.deleteRound) {
-            dataToSend.deleteRound = options.deleteRound;
-        }
-
-        const success = await saveYearDataToLambda(year, dataToSend);
-        if (success) {
-            showSaveSuccessNotification();
-        } else {
-            showSaveErrorNotification();
-        }
-        return;
-    }
-
-    // S3同期が有効な場合
-    if (USE_S3_SYNC) {
+    if (useLambda) {
+        showSaveSuccessNotification();
+    } else if (USE_S3_SYNC) {
         showSyncNotification();
     }
+    return true;
 }
 
 // 年度ごとの固定値を合わせる。1月の値と7月からの値のそれぞれで、後から固定した方を残す
@@ -452,39 +514,37 @@ function mergeFixedHandicaps(saved = {}, mine = {}) {
     }));
 }
 
-// 設定を保存し、保存できたかを返す
-async function saveConfig() {
+// 設定を保存し、保存できたかを返す。change は、今の設定を受け取って、変えた後の設定を返す
+async function saveConfig(change = (config) => config) {
     const useLambda = USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL;
+    let config = appState.config;
 
-    // 保存は設定全体の上書きになる。開いたままの古い画面から保存しても、
-    // ほかの人が固定した年度の値を消さないように、直前に読み直して合わせる
+    // 保存は設定全体の上書きになる。開いたままの古い画面から保存しても、ほかの人が固定した年度の値や
+    // 足したコース名を消さないように、直前に読み直した設定に、変える分だけを重ねる
     if (useLambda) {
         const latest = await fetchConfig();
         if (!latest) {
-            showSaveErrorNotification();
+            showSaveFailure('notSent');
             return false;
         }
-        if (latest.handicapsByYear) {
-            appState.config = {
-                ...appState.config,
-                handicapsByYear: mergeFixedHandicaps(latest.handicapsByYear, appState.config.handicapsByYear)
-            };
-        }
+        const handicapsByYear = latest.handicapsByYear
+            ? { handicapsByYear: mergeFixedHandicaps(latest.handicapsByYear, config.handicapsByYear) }
+            : {};
+        config = { ...config, ...latest, ...handicapsByYear };
     }
+    config = change(config);
 
-    // ローカルストレージに保存
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(appState.config));
-
-    // Lambda同期が有効な場合
     if (useLambda) {
-        const success = await saveConfigToLambda(appState.config);
-        if (success) {
-            showSaveSuccessNotification();
-        } else {
-            showSaveErrorNotification();
+        const { saved, refusal } = await saveConfigToLambda(config);
+        if (!saved) {
+            if (refusal) showSaveRefusal(refusal);
+            else showSaveFailure('unknown');
+            return false;
         }
-        return success;
     }
+    appState.config = config;
+    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+    if (useLambda) showSaveSuccessNotification();
     return true;
 }
 
@@ -514,9 +574,20 @@ function showSaveSuccessNotification() {
     alert('データをS3に保存しました。全ユーザーが確認できます。');
 }
 
-// 保存エラー通知
-function showSaveErrorNotification() {
-    alert('S3への保存に失敗しました。ネットワーク接続を確認してください。');
+// データがおかしくて断られたときの知らせ
+function showSaveRefusal(refusal) {
+    alert(`保存できませんでした。\n\n${refusal}`);
+}
+
+// 通信の失敗の知らせ。前に押した分が保存できていることもあるため、確かめたことだけを伝える
+const SAVE_FAILURES = {
+    notSaved: 'S3への保存に失敗しました。まだ保存されていません。',
+    unknown: '通信に失敗し、保存できたかどうかを確かめられませんでした。',
+    notSent: '通信に失敗し、保存先の最新の内容を読み込めなかったため、今回は送っていません。'
+};
+
+function showSaveFailure(kind) {
+    alert(`${SAVE_FAILURES[kind]}\n\nネットワーク接続を確認し、つながってから、もう一度同じボタンを押してください。`);
 }
 
 // S3へのアップロード通知
@@ -566,42 +637,24 @@ function downloadDataForS3() {
 
 // データを最新に更新（Lambdaから再取得）
 async function refreshData() {
-    if (USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL) {
-        try {
-            // 設定を再取得
-            const config = await fetchConfig();
-            if (config) {
-                appState.config = config;
-                localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
-            }
-
-            // 年度一覧を再取得
-            const years = await fetchAvailableYears();
-            if (years.length > 0) {
-                appState.availableYears = years;
-                const currentYear = new Date().getFullYear();
-                if (!appState.availableYears.includes(currentYear)) {
-                    appState.availableYears.push(currentYear);
-                    appState.availableYears.sort((a, b) => a - b);
-                }
-            }
-
-            // 現在選択中の年度のデータを再取得
-            const yearData = await fetchYearData(appState.currentYear);
-            if (yearData) {
-                appState.yearData[appState.currentYear] = yearData;
-            }
-
-            appState.lastSyncTime = new Date();
-            updateAllViews();
-            alert('最新データを取得しました');
-            return;
-        } catch (error) {
-            alert('エラー: ' + error.message);
-        }
+    if (!USE_LAMBDA_SYNC || !LAMBDA_FUNCTION_URL) {
+        alert('同期が無効です');
+        return;
     }
-
-    alert('同期が無効です');
+    const year = appState.currentYear;
+    const [config, years, yearData] = await Promise.all([fetchConfig(), fetchAvailableYears(), fetchYearData(year)]);
+    if (!config || !years || !yearData) {
+        alert('最新データを取得できませんでした。ネットワーク接続を確認してください。今の画面は、前に読み込んだ内容のままです。');
+        return;
+    }
+    appState.config = config;
+    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+    appState.availableYears = years;
+    ensureCurrentYear();
+    appState.yearData = { ...appState.yearData, [year]: yearData };
+    appState.lastSyncTime = new Date();
+    updateAllViews();
+    alert('最新データを取得しました');
 }
 
 // ===== 年度リスト生成 =====
@@ -610,6 +663,7 @@ function getAvailableYears() {
 }
 
 function updateYearSelectors() {
+    ensureCurrentYear();
     const years = getAvailableYears();
     const currentYear = new Date().getFullYear().toString();
 
@@ -622,7 +676,7 @@ function updateYearSelectors() {
         const currentValue = select.value;
 
         select.innerHTML = years.map(year =>
-            `<option value="${year}">${year}年</option>`
+            `<option value="${escapeHtml(year)}">${escapeHtml(year)}年</option>`
         ).join('');
 
         if (currentValue && years.includes(currentValue)) {
@@ -779,9 +833,8 @@ async function login(user) {
 
 function logout() {
     appState.currentUser = null;
-    appState.editingRound = null;
-    appState.editingOriginalDate = null;
-    appState.editingOriginalCourse = null;
+    startBulkInput();
+    clearMyInputs();
     document.getElementById('main-screen').classList.add('hidden');
     document.getElementById('login-screen').classList.remove('hidden');
 }
@@ -924,7 +977,7 @@ function updateSpecialAchievements(yearData) {
     const hioList = document.getElementById('hole-in-one-list');
     if (yearData.holeInOnes && yearData.holeInOnes.length > 0) {
         hioList.innerHTML = yearData.holeInOnes.map(h =>
-            `<li>${withSan(h.user)} - ${h.date} (${h.course} ${h.hole}番ホール)</li>`
+            `<li>${escapeHtml(withSan(h.user))} - ${escapeHtml(h.date)} (${escapeHtml(h.course)} ${escapeHtml(h.hole)}番ホール)</li>`
         ).join('');
     } else {
         hioList.innerHTML = '<li class="no-data">達成者なし</li>';
@@ -933,7 +986,7 @@ function updateSpecialAchievements(yearData) {
     const eagleList = document.getElementById('eagle-list');
     if (yearData.eagles && yearData.eagles.length > 0) {
         eagleList.innerHTML = yearData.eagles.map(e =>
-            `<li>${withSan(e.user)} - ${e.date} (${e.course} ${e.hole}番ホール)</li>`
+            `<li>${escapeHtml(withSan(e.user))} - ${escapeHtml(e.date)} (${escapeHtml(e.course)} ${escapeHtml(e.hole)}番ホール)</li>`
         ).join('');
     } else {
         eagleList.innerHTML = '<li class="no-data">達成者なし</li>';
@@ -943,7 +996,7 @@ function updateSpecialAchievements(yearData) {
     if (albatrossList) {
         if (yearData.albatrosses && yearData.albatrosses.length > 0) {
             albatrossList.innerHTML = yearData.albatrosses.map(a =>
-                `<li>${withSan(a.user)} - ${a.date} (${a.course} ${a.hole}番ホール)</li>`
+                `<li>${escapeHtml(withSan(a.user))} - ${escapeHtml(a.date)} (${escapeHtml(a.course)} ${escapeHtml(a.hole)}番ホール)</li>`
             ).join('');
         } else {
             albatrossList.innerHTML = '<li class="no-data">達成者なし</li>';
@@ -1110,9 +1163,9 @@ function updateBestScoreRanking(rounds, applyHandicap) {
         <tr class="${s.rank === 1 ? 'rank-1' : ''}">
             <td>${s.rank}</td>
             <td>${s.user}</td>
-            <td>${s.score}${applyHandicap && s.originalScore !== s.score ? ` (${s.originalScore})` : ''}</td>
+            <td>${escapeHtml(s.score)}${applyHandicap && s.originalScore !== s.score ? ` (${escapeHtml(s.originalScore)})` : ''}</td>
             <td>${formatDate(s.date)}</td>
-            <td>${s.course}</td>
+            <td>${escapeHtml(s.course)}</td>
         </tr>
     `).join('');
 }
@@ -1299,8 +1352,10 @@ function updateFilters() {
     const courses = [...new Set(yearData.rounds.map(r => r.course))];
     const courseSelect = document.getElementById('filter-course');
     courseSelect.innerHTML = '<option value="all">すべて</option>' +
-        courses.map(c => `<option value="${c}">${c}</option>`).join('');
+        courses.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
 
+    // 保存できなかった入力が残っている間は、選んだ名前を消さない
+    if (appState.keepBulkInput) return;
     const hioSelect = document.getElementById('hole-in-one-input');
     const eagleSelect = document.getElementById('eagle-input');
     const albatrossSelect = document.getElementById('albatross-input');
@@ -1335,9 +1390,9 @@ function updateScoresTable() {
 
         return `
             <tr style="${!isValid ? 'opacity: 0.5;' : ''}" data-round-index="${roundIndex}">
-                <td>第${round.roundNumber || i + 1}回</td>
+                <td>第${escapeHtml(round.roundNumber || i + 1)}回</td>
                 <td>${formatDate(round.date)}</td>
-                <td>${round.course}</td>
+                <td>${escapeHtml(round.course)}</td>
                 <td>${participants}名${!isValid ? ' (無効)' : ''}</td>
                 ${USERS.map(user => {
                     const scoreData = round.scores[user];
@@ -1346,8 +1401,8 @@ function updateScoresTable() {
                         if (!showUser) return '<td class="not-participated">-</td>';
                         return `
                             <td class="score-cell">
-                                <div class="score-value">${scoreData.score}</div>
-                                ${scoreData.putt ? `<div class="putt-value">(${scoreData.putt})</div>` : ''}
+                                <div class="score-value">${escapeHtml(scoreData.score)}</div>
+                                ${scoreData.putt ? `<div class="putt-value">(${escapeHtml(scoreData.putt)})</div>` : ''}
                             </td>
                         `;
                     }
@@ -1362,20 +1417,58 @@ function updateScoresTable() {
 }
 
 // ===== スコア入力 =====
+// 今日の日付。toISOString は世界標準時のため、日本の朝9時より前は前の日になってしまう
+function getToday() {
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function setDateToToday(id) {
+    const input = document.getElementById(id);
+    input.value = getToday();
+    input.dataset.initial = input.value;
+}
+
+// 日付の入れ忘れと、日付と年度の違いを確かめる。year には、保存先の年度を渡す
+function confirmPlayDate(dateId, year) {
+    const { value: date, dataset } = document.getElementById(dateId);
+    // 開いたまま日が変わっても、日付の欄は開いた日のまま残る。年をまたぐと、前の年度に入ってしまう
+    if (date === dataset.initial && date !== getToday()
+        && !confirm(`日付が ${date} のままです。この日の回として保存しますか？\n\n違うときは「キャンセル」を押して、日付を直してください。`)) return false;
+
+    // 年度の最後の回を翌年の1月に行うこともあるため、止めずに聞く
+    const playYear = Number(date.slice(0, 4));
+    if (playYear === year) return true;
+    // 年をまたいで開いたままの画面には、新しい年度がまだ並んでいない。選び直せるように足しておく
+    updateYearSelectors();
+    return confirm(`日付は${playYear}年ですが、${year}年度の回として保存しますか？\n\n前の年度の最後の回を1月に行ったときなどは「OK」を、そうでなければ「キャンセル」を押して、年度か日付を直してください。`);
+}
+
+// スコア・パット・パーオン率の入力欄を読む。スコアが無ければ null
+function readScoreInputs(scoreId, puttId, parOnId) {
+    const read = (id) => document.getElementById(id)?.value || '';
+    const score = parseInt(read(scoreId));
+    if (!score) return null;
+    const putt = parseInt(read(puttId));
+    const parOn = parseFloat(read(parOnId) || '0');
+    return { score, ...(putt ? { putt } : {}), ...(isNaN(parOn) ? {} : { parOn }) };
+}
+
 function setupInputForm() {
+    updateYearSelectors();
+    // 保存できなかった入力は、ほかのタブを見て戻っても消さない
+    if (appState.keepBulkInput) return;
     const container = document.getElementById('score-inputs');
     const yearSelect = document.getElementById('input-year');
 
-    if (appState.editingRound !== null) {
-        const editYear = appState.editingYear || appState.currentYear;
-        const yearData = appState.yearData[editYear];
-        if (!yearData) return;
-
-        const round = yearData.rounds[appState.editingRound];
+    if (appState.editing) {
+        const { year: editYear, round } = appState.editing;
         document.getElementById('bulk-input-title').textContent = `${editYear}年 第${round.roundNumber}回 スコア編集`;
         yearSelect.value = editYear;
         yearSelect.disabled = true;
         document.getElementById('input-date').value = round.date;
+        delete document.getElementById('input-date').dataset.initial;
         document.getElementById('input-course').value = round.course;
 
         container.innerHTML = USERS.map(user => {
@@ -1384,9 +1477,9 @@ function setupInputForm() {
             return `
                 <div class="score-input-item">
                     <label>${user}</label>
-                    <input type="number" id="score-${user}" placeholder="スコア" min="50" max="200" inputmode="numeric" value="${scoreData.score || ''}">
-                    <input type="number" id="putt-${user}" placeholder="パット" min="10" max="80" inputmode="numeric" value="${scoreData.putt || ''}">
-                    <input type="number" id="paron-${user}" placeholder="パーオン率(%)" min="0" max="100" step="0.1" inputmode="decimal" value="${parOnRate}">
+                    <input type="number" id="score-${user}" placeholder="スコア" min="50" max="200" inputmode="numeric" value="${escapeHtml(scoreData.score || '')}">
+                    <input type="number" id="putt-${user}" placeholder="パット" min="10" max="80" inputmode="numeric" value="${escapeHtml(scoreData.putt || '')}">
+                    <input type="number" id="paron-${user}" placeholder="パーオン率(%)" min="0" max="100" step="0.1" inputmode="decimal" value="${escapeHtml(parOnRate)}">
                 </div>
             `;
         }).join('');
@@ -1396,10 +1489,8 @@ function setupInputForm() {
     } else {
         document.getElementById('bulk-input-title').textContent = '全員のスコアを一括入力';
         yearSelect.disabled = false;
-        const today = new Date();
-        const todayStr = today.toISOString().split('T')[0];
-        document.getElementById('input-date').value = todayStr;
-        yearSelect.value = today.getFullYear().toString();
+        setDateToToday('input-date');
+        yearSelect.value = getToday().slice(0, 4);
         document.getElementById('input-course').value = '';
 
         container.innerHTML = USERS.map(user => `
@@ -1417,16 +1508,26 @@ function setupInputForm() {
 }
 
 // ===== 個人スコア入力 =====
+const MY_INPUTS = ['my-input-course', 'my-input-score', 'my-input-putt', 'my-input-paron'];
+
+function clearMyInputs() {
+    appState.myAttempts = [];
+    MY_INPUTS.forEach(id => { document.getElementById(id).value = ''; });
+}
+
 function setupMyInputForm() {
     const user = appState.currentUser;
     if (!user) return;
 
     document.getElementById('my-input-user').textContent = user;
 
-    const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
-    document.getElementById('my-input-date').value = todayStr;
-    document.getElementById('my-input-year').value = today.getFullYear().toString();
+    updateYearSelectors();
+    // 書きかけが残っているときに日付だけを今日に戻すと、違う日のスコアとして保存されてしまう
+    const hasDraft = MY_INPUTS.some(id => document.getElementById(id).value);
+    if (!hasDraft) {
+        setDateToToday('my-input-date');
+        document.getElementById('my-input-year').value = getToday().slice(0, 4);
+    }
 
     updateMyRecentScores();
 }
@@ -1462,8 +1563,8 @@ function updateMyRecentScores() {
                 ${recent.map(s => `
                     <li>
                         <span class="recent-score-date">${formatDate(s.date)}</span>
-                        <span class="recent-score-value">${s.score}${s.putt ? ` (${s.putt})` : ''}</span>
-                        <span class="recent-score-course">${s.course}</span>
+                        <span class="recent-score-value">${escapeHtml(s.score)}${s.putt ? ` (${escapeHtml(s.putt)})` : ''}</span>
+                        <span class="recent-score-course">${escapeHtml(s.course)}</span>
                     </li>
                 `).join('')}
             </ul>
@@ -1473,65 +1574,54 @@ function updateMyRecentScores() {
     }
 }
 
+// 前に押したときの内容が保存できていたのに、日付・コース名・年度を直してもう一度押すと、同じ回が2つになる。
+// 保存先を見て、保存できていたら、別の回として保存してよいかを聞く。返すのは、このまま保存を続けてよいか
+async function confirmAnotherRound(attempts, year, round, clearInputs) {
+    const moved = attempts.filter(attempt => attempt.year !== year || !isSameRound(attempt.round, round));
+    if (moved.length === 0) return true;
+
+    const years = [...new Set(moved.map(attempt => attempt.year))];
+    const loaded = await Promise.all(years.map(fetchYearData));
+    if (loaded.some(data => !data)) {
+        showSaveFailure('notSent');
+        return false;
+    }
+    const saved = moved.find(attempt => isChangeSaved(loaded[years.indexOf(attempt.year)], { rounds: [attempt.round] }));
+    if (!saved || confirm(`前に押したときの内容（${saved.round.date} ${saved.round.course}）は、保存できていました。\n\n今の内容を、もう1つ別の回として保存しますか？\n\n日付やコース名を直したいだけのときは「キャンセル」を押し、スコア一覧の「編集」から直してください。`)) return true;
+
+    appState.yearData = { ...appState.yearData, ...Object.fromEntries(years.map((y, i) => [y, loaded[i]])) };
+    clearInputs();
+    updateAllViews();
+    switchTab('scores');
+    return false;
+}
+
 async function saveMyScore() {
     const user = appState.currentUser;
     const date = document.getElementById('my-input-date').value;
     const course = document.getElementById('my-input-course').value;
-    const score = parseInt(document.getElementById('my-input-score').value);
-    const putt = parseInt(document.getElementById('my-input-putt').value);
-    const parOnInput = document.getElementById('my-input-paron').value;
-    const parOn = parOnInput === '' ? 0.0 : parseFloat(parOnInput);
     const selectedYear = parseInt(document.getElementById('my-input-year').value);
+    const score = readScoreInputs('my-input-score', 'my-input-putt', 'my-input-paron');
 
     if (!date || !course) {
         alert('日付とコースを入力してください');
         return;
     }
-
     if (!score) {
         alert('スコアを入力してください');
         return;
     }
+    if (!confirmPlayDate('my-input-date', selectedYear)) return;
 
-    // 年度データがなければ作成
-    if (!appState.yearData[selectedYear]) {
-        appState.yearData[selectedYear] = getEmptyYearData(selectedYear);
-        if (!appState.availableYears.includes(selectedYear)) {
-            appState.availableYears.push(selectedYear);
-            appState.availableYears.sort((a, b) => a - b);
-        }
-    }
+    const round = { date, course, scores: { [user]: score } };
+    const attempts = appState.myAttempts;
+    appState.myAttempts = [...attempts, { year: selectedYear, round }];
+    if (!await confirmAnotherRound(attempts, selectedYear, round, clearMyInputs)) return;
 
-    const yearData = appState.yearData[selectedYear];
+    // 保存できなかったときは、直して送り直せるように入力を残す
+    if (!await saveYearChange(selectedYear, { rounds: [round] })) return;
 
-    let existingRound = yearData.rounds.find(r => r.date === date && r.course === course);
-
-    if (existingRound) {
-        existingRound.scores[user] = { score };
-        if (putt) existingRound.scores[user].putt = putt;
-        if (!isNaN(parOn)) existingRound.scores[user].parOn = parOn;
-    } else {
-        const roundNumber = yearData.rounds.length + 1;
-        const newRound = {
-            roundNumber,
-            date,
-            course,
-            scores: {
-                [user]: { score }
-            }
-        };
-        if (putt) newRound.scores[user].putt = putt;
-        if (!isNaN(parOn)) newRound.scores[user].parOn = parOn;
-        yearData.rounds.push(newRound);
-    }
-
-    await saveYearData(selectedYear);
-
-    document.getElementById('my-input-course').value = '';
-    document.getElementById('my-input-score').value = '';
-    document.getElementById('my-input-putt').value = '';
-    document.getElementById('my-input-paron').value = '';
-
+    clearMyInputs();
     updateAllViews();
 }
 
@@ -1556,12 +1646,12 @@ function updateCourseDatalist() {
     // datalist更新（後方互換）
     const datalist = document.getElementById('course-list');
     if (datalist) {
-        datalist.innerHTML = sortedCourses.map(c => `<option value="${c}">`).join('');
+        datalist.innerHTML = sortedCourses.map(c => `<option value="${escapeHtml(c)}">`).join('');
     }
 
     // コース選択ドロップダウンを更新
     const courseOptions = '<option value=""></option>' +
-        sortedCourses.map(c => `<option value="${c}">${c}</option>`).join('');
+        sortedCourses.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
 
     const bulkSelect = document.getElementById('input-course-select');
     if (bulkSelect) {
@@ -1597,189 +1687,178 @@ function setupCourseSelectListener(selectId, inputId) {
     });
 }
 
+// 一括入力を始める・終える。editing を渡すと、その回の編集になる
+function startBulkInput(editing = null) {
+    appState.editing = editing;
+    appState.keepBulkInput = false;
+    appState.bulkAttempts = [];
+    clearAchievementInputs();
+}
+
 function resetInputForm() {
-    appState.editingRound = null;
-    appState.editingYear = null;
-    appState.editingOriginalDate = null;
-    appState.editingOriginalCourse = null;
+    startBulkInput();
     setupInputForm();
 }
 
 function editRound(index, year) {
-    appState.editingRound = index;
-    appState.editingYear = parseInt(year) || appState.currentYear;
-
-    // 編集前の日付とコース名を記録（コース名変更時の対応用）
-    const yearData = appState.yearData[appState.editingYear];
-    if (yearData && yearData.rounds[index]) {
-        appState.editingOriginalDate = yearData.rounds[index].date;
-        appState.editingOriginalCourse = yearData.rounds[index].course;
-    }
-
+    const editYear = parseInt(year) || appState.currentYear;
+    const round = appState.yearData[editYear]?.rounds[index];
+    if (!round) return;
+    // 回は番号でなく内容で覚える。編集中に最新のデータを取り直すと、並びがずれることがあるため
+    startBulkInput({ year: editYear, round });
     switchTab('bulk-input');
 }
 
+// 編集している回の、保存先の最新の内容を探す。candidates は、あり得る日付とコース名を、確かな順に並べたもの。
+// 無ければ、知らせて編集を終える
+async function findLatestRound(year, candidates) {
+    const latest = USE_LAMBDA_SYNC && LAMBDA_FUNCTION_URL ? await fetchYearData(year) : appState.yearData[year];
+    if (!latest) {
+        showSaveFailure('notSent');
+        return null;
+    }
+    const current = candidates.map(target => latest.rounds.find(round => isSameRound(round, target))).find(Boolean);
+    if (!current) {
+        alert('この回は、もう削除されているか、ほかの人が先に日付かコース名を変えています。スコア一覧で今の内容を確かめてください。');
+        appState.yearData = { ...appState.yearData, [year]: latest };
+        startBulkInput();
+        updateAllViews();
+        return null;
+    }
+    return { latest, current };
+}
+
 async function deleteRound() {
-    if (appState.editingRound === null) return;
+    const { editing, bulkAttempts } = appState;
+    if (!editing) return;
+    const { year, round } = editing;
 
-    if (!confirm('このラウンドを削除しますか？')) return;
+    if (!confirm(`このラウンドを削除しますか？\n\n${round.date} ${round.course}`)) return;
 
-    const year = appState.editingYear || appState.currentYear;
-    const yearData = appState.yearData[year];
-    if (!yearData) return;
+    // この画面で見ていない内容まで消さないように、ほかの人が変えていないかを先に確かめる
+    const known = [round, ...bulkAttempts.map(attempt => attempt.round)];
+    const found = await findLatestRound(year, known);
+    if (!found) return;
+    const { latest, current } = found;
+    if (!known.some(item => USERS.every(user => isSameScore(item.scores[user], current.scores[user])))) {
+        alert('この回のスコアは、ほかの人が先に変えています。今の内容を出し直すので、確かめてから、もう一度「削除」を押してください。');
+        appState.yearData = { ...appState.yearData, [year]: latest };
+        startBulkInput({ year, round: current });
+        updateAllViews();
+        return;
+    }
+    if (!await saveYearChange(year, { deleteRound: { date: current.date, course: current.course } })) return;
 
-    yearData.rounds.splice(appState.editingRound, 1);
-
-    yearData.rounds.forEach((round, i) => {
-        round.roundNumber = i + 1;
-    });
-
-    // 削除操作はreplaceModeで上書き保存（マージすると復活するため）
-    await saveYearData(year, { replaceMode: true });
-    appState.editingRound = null;
-    appState.editingYear = null;
-    appState.editingOriginalDate = null;
-    appState.editingOriginalCourse = null;
+    startBulkInput();
     updateAllViews();
     switchTab('scores');
+}
+
+// 特別達成の入力欄（一括入力の画面）。達成記録の種類ごとの、入力欄の名前
+const ACHIEVEMENT_INPUTS = { holeInOnes: 'hole-in-one', eagles: 'eagle', albatrosses: 'albatross' };
+
+function readAchievementInputs(date, course) {
+    return Object.fromEntries(Object.entries(ACHIEVEMENT_INPUTS).map(([key, name]) => {
+        const user = document.getElementById(`${name}-input`)?.value;
+        const hole = document.getElementById(`${name}-hole`)?.value;
+        return [key, user && hole ? [{ user, date, course, hole: parseInt(hole) }] : []];
+    }));
+}
+
+function clearAchievementInputs() {
+    Object.values(ACHIEVEMENT_INPUTS).flatMap(name => [`${name}-input`, `${name}-hole`]).forEach(id => {
+        const input = document.getElementById(id);
+        if (input) input.value = '';
+    });
+}
+
+const isSameScore = (a, b) => ['score', 'putt', 'parOn'].every(key => (a?.[key] || 0) === (b?.[key] || 0));
+
+// 編集した回を保存する内容を作る。作れなければ、理由を知らせて null を返す。
+// 編集している間にほかの人が入れたスコアを消さないように、保存先の最新の回に、この画面で変えた人の分だけを重ねる
+async function buildEditChange({ year, round: original }, attempts, edited) {
+    const sentRounds = attempts.map(attempt => attempt.round);
+    const found = await findLatestRound(year, [original, ...sentRounds, edited]);
+    if (!found) return null;
+    const { current } = found;
+    // 前に押したときの値が、返事が戻らなかっただけで保存できていたら、元の値に戻すことも変更になる。
+    // 届いていなければ変更に数えない。数えると、その間にほかの人が入れた点を消してしまう
+    const isTouched = (user) => !isSameScore(original.scores[user], edited.scores[user])
+        || sentRounds.some(sent => !isSameScore(sent.scores[user], original.scores[user]) && isSameScore(sent.scores[user], current.scores[user]));
+    const scores = USERS
+        .map(user => [user, isTouched(user) ? edited.scores[user] : current.scores[user]])
+        .filter(([, score]) => score);
+    return {
+        deleteRound: { date: current.date, course: current.course },
+        rounds: [{ ...edited, scores: Object.fromEntries(scores) }]
+    };
+}
+
+// 新しい回を保存する内容を作る。作れなければ、理由を知らせて null を返す。
+// 前に押したときの内容が保存できていて、その後で入力から消した人がいれば、その人の分を保存先からも消す
+async function buildNewChange(attempts, year, round) {
+    const withdrawn = attempts
+        .filter(attempt => attempt.year === year && isSameRound(attempt.round, round))
+        .flatMap(attempt => Object.entries(attempt.round.scores))
+        .filter(([user]) => !round.scores[user]);
+    if (withdrawn.length === 0) return { rounds: [round] };
+
+    const latest = await fetchYearData(year);
+    if (!latest) {
+        showSaveFailure('notSent');
+        return null;
+    }
+    // 送ったときと違う点は、ほかの人が入れ直したものなので残す
+    const current = latest.rounds.find(item => isSameRound(item, round))?.scores || {};
+    const isWithdrawn = (user) => withdrawn.some(([name, score]) => name === user && isSameScore(score, current[user]));
+    if (!Object.keys(current).some(isWithdrawn)) return { rounds: [round] };
+    const kept = Object.entries(current).filter(([user]) => !isWithdrawn(user));
+    return {
+        deleteRound: { date: round.date, course: round.course },
+        rounds: [{ ...round, scores: { ...Object.fromEntries(kept), ...round.scores } }]
+    };
 }
 
 async function saveScore() {
     const date = document.getElementById('input-date').value;
     const course = document.getElementById('input-course').value;
-    const selectedYear = parseInt(document.getElementById('input-year').value);
+    const { editing, bulkAttempts: attempts } = appState;
+    const year = editing ? editing.year : parseInt(document.getElementById('input-year').value);
 
     if (!date || !course) {
         alert('日付とコースを入力してください');
         return;
     }
 
-    const scores = {};
-    let hasAnyScore = false;
+    const scores = Object.fromEntries(USERS
+        .map(user => [user, readScoreInputs(`score-${user}`, `putt-${user}`, `paron-${user}`)])
+        .filter(([, score]) => score));
+    const participants = Object.keys(scores).length;
 
-    USERS.forEach(user => {
-        const score = parseInt(document.getElementById(`score-${user}`).value);
-        const putt = parseInt(document.getElementById(`putt-${user}`).value);
-        const parOnInput = document.getElementById(`paron-${user}`)?.value || '';
-        const parOn = parOnInput === '' ? 0.0 : parseFloat(parOnInput);
-
-        if (score) {
-            scores[user] = { score };
-            if (putt) scores[user].putt = putt;
-            if (!isNaN(parOn)) scores[user].parOn = parOn;
-
-            hasAnyScore = true;
-        }
-    });
-
-    if (!hasAnyScore) {
+    if (participants === 0) {
         alert('少なくとも1名のスコアを入力してください');
         return;
     }
-
-    const participants = Object.keys(scores).length;
     if (participants < MIN_PARTICIPANTS) {
         const proceed = confirm(`参加者が${participants}名です。有効なラウンドは${MIN_PARTICIPANTS}名以上必要です。それでも保存しますか？`);
         if (!proceed) return;
     }
+    if (editing?.round.date !== date && !confirmPlayDate('input-date', year)) return;
 
-    const year = appState.editingRound !== null
-        ? (appState.editingYear || appState.currentYear)
-        : selectedYear;
+    // 保存できるまでは、直して送り直せるように入力を残す
+    appState.keepBulkInput = true;
+    const round = { date, course, scores };
+    appState.bulkAttempts = [...attempts, { year, round }];
+    // 特別達成は新規・編集どちらでも追加可能。待つ間に別の回を開かれても混ざらないように、先に読んでおく
+    const achievements = readAchievementInputs(date, course);
+    if (!editing && !await confirmAnotherRound(attempts, year, round, startBulkInput)) return;
+    const change = editing ? await buildEditChange(editing, attempts, round) : await buildNewChange(attempts, year, round);
+    if (!change) return;
+    if (!await saveYearChange(year, { ...change, ...achievements })) return;
 
-    if (!appState.yearData[year]) {
-        appState.yearData[year] = getEmptyYearData(year);
-        if (!appState.availableYears.includes(year)) {
-            appState.availableYears.push(year);
-            appState.availableYears.sort((a, b) => a - b);
-        }
-    }
-
-    const yearData = appState.yearData[year];
-
-    if (appState.editingRound !== null) {
-        const round = yearData.rounds[appState.editingRound];
-        round.date = date;
-        round.course = course;
-        round.scores = scores;
-    } else {
-        const roundNumber = yearData.rounds.length + 1;
-
-        const newRound = {
-            roundNumber,
-            date,
-            course,
-            scores
-        };
-
-        yearData.rounds.push(newRound);
-    }
-
-    // 特別達成は新規・編集どちらでも追加可能
-    const hioUser = document.getElementById('hole-in-one-input').value;
-    const hioHole = document.getElementById('hole-in-one-hole').value;
-    if (hioUser && hioHole) {
-        yearData.holeInOnes.push({
-            user: hioUser,
-            date,
-            course,
-            hole: parseInt(hioHole)
-        });
-    }
-
-    const eagleUser = document.getElementById('eagle-input').value;
-    const eagleHole = document.getElementById('eagle-hole').value;
-    if (eagleUser && eagleHole) {
-        yearData.eagles.push({
-            user: eagleUser,
-            date,
-            course,
-            hole: parseInt(eagleHole)
-        });
-    }
-
-    const albatrossUser = document.getElementById('albatross-input')?.value;
-    const albatrossHole = document.getElementById('albatross-hole')?.value;
-    if (albatrossUser && albatrossHole) {
-        yearData.albatrosses.push({
-            user: albatrossUser,
-            date,
-            course,
-            hole: parseInt(albatrossHole)
-        });
-    }
-
-    // 編集モードで日付またはコース名が変更された場合、元のラウンドを削除対象として指定
-    const options = {};
-    if (appState.editingRound !== null) {
-        const originalDate = appState.editingOriginalDate;
-        const originalCourse = appState.editingOriginalCourse;
-        if (originalDate && originalCourse && (originalDate !== date || originalCourse !== course)) {
-            // 日付またはコース名が変更された場合、元のラウンドを削除
-            options.deleteRound = { date: originalDate, course: originalCourse };
-        }
-    }
-    await saveYearData(year, options);
-
-    appState.editingRound = null;
-    appState.editingYear = null;
-    appState.editingOriginalDate = null;
-    appState.editingOriginalCourse = null;
-    document.getElementById('input-course').value = '';
-    document.getElementById('input-year').disabled = false;
-    USERS.forEach(user => {
-        document.getElementById(`score-${user}`).value = '';
-        document.getElementById(`putt-${user}`).value = '';
-    });
-    document.getElementById('hole-in-one-input').value = '';
-    document.getElementById('hole-in-one-hole').value = '';
-    document.getElementById('eagle-input').value = '';
-    document.getElementById('eagle-hole').value = '';
-    const albatrossInputEl = document.getElementById('albatross-input');
-    const albatrossHoleEl = document.getElementById('albatross-hole');
-    if (albatrossInputEl) albatrossInputEl.value = '';
-    if (albatrossHoleEl) albatrossHoleEl.value = '';
-
+    // 待つ間に別の回の編集を始めていたら、そちらはそのまま続けてもらう
+    if (appState.editing !== editing) return;
+    startBulkInput();
     updateAllViews();
 }
 
@@ -1925,8 +2004,8 @@ function showHandicapDetail(user) {
                 ${hcData.best8.map(round => `
                     <tr>
                         <td>${formatDate(round.date)}</td>
-                        <td>${round.course}</td>
-                        <td>${round.score}</td>
+                        <td>${escapeHtml(round.course)}</td>
+                        <td>${escapeHtml(round.score)}</td>
                         <td>${round.differential.toFixed(1)}</td>
                     </tr>
                 `).join('')}
@@ -1975,29 +2054,10 @@ async function saveCupName() {
         alert('カップ名を入力してください');
         return;
     }
+    if (!await saveYearChange(appState.currentYear, { cupName })) return;
 
-    const year = appState.currentYear;
-    const yearData = getCurrentYearData();
-
-    // カップ名を更新
-    yearData.cupName = cupName;
-
-    // 年度プロパティが存在することを確認（Lambda送信用）
-    if (!yearData.year) {
-        yearData.year = parseInt(year);
-    }
-
-    // appStateに反映
-    appState.yearData[year] = yearData;
-
-    try {
-        await saveYearData(year);
-        updateCupName();
-        alert('カップ名を保存しました');
-    } catch (error) {
-        console.error('カップ名保存エラー:', error);
-        alert('カップ名の保存に失敗しました');
-    }
+    updateAllViews();
+    alert('カップ名を保存しました');
 }
 
 // ===== コース名管理 =====
@@ -2010,27 +2070,22 @@ async function addCourseName() {
         return;
     }
 
-    if (!appState.config.courseNames) {
-        appState.config.courseNames = [];
-    }
-
-    if (appState.config.courseNames.includes(courseName)) {
+    if ((appState.config.courseNames || []).includes(courseName)) {
         alert('このコース名は既に登録されています');
         return;
     }
 
-    appState.config.courseNames = [...appState.config.courseNames, courseName].sort();
+    // 失敗の通知は saveConfig が出す
+    const saved = await saveConfig(config => ({
+        ...config,
+        courseNames: [...new Set([...(config.courseNames || []), courseName])].sort()
+    }));
+    if (!saved) return;
 
-    try {
-        await saveConfig();
-        input.value = '';
-        renderCourseNameList();
-        updateCourseDatalist();
-        alert('コース名を追加しました');
-    } catch (error) {
-        console.error('コース名追加エラー:', error);
-        alert('コース名の追加に失敗しました');
-    }
+    input.value = '';
+    renderCourseNameList();
+    updateCourseDatalist();
+    alert('コース名を追加しました');
 }
 
 async function deleteCourseName(courseName) {
@@ -2038,16 +2093,14 @@ async function deleteCourseName(courseName) {
         return;
     }
 
-    appState.config.courseNames = appState.config.courseNames.filter(c => c !== courseName);
+    const saved = await saveConfig(config => ({
+        ...config,
+        courseNames: (config.courseNames || []).filter(name => name !== courseName)
+    }));
+    if (!saved) return;
 
-    try {
-        await saveConfig();
-        renderCourseNameList();
-        updateCourseDatalist();
-    } catch (error) {
-        console.error('コース名削除エラー:', error);
-        alert('コース名の削除に失敗しました');
-    }
+    renderCourseNameList();
+    updateCourseDatalist();
 }
 
 function renderCourseNameList() {
@@ -2073,12 +2126,6 @@ function renderCourseNameList() {
             deleteCourseName(btn.dataset.course);
         });
     });
-}
-
-function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
 }
 
 // ===== ハンディキャップ更新 =====
@@ -2186,44 +2233,29 @@ function importData(e) {
             if (importedData.year && importedData.rounds) {
                 const proceed = confirm(`${importedData.year}年のデータをインポートしますか？`);
                 if (proceed) {
-                    appState.yearData[importedData.year] = importedData;
-                    if (!appState.availableYears.includes(importedData.year)) {
-                        appState.availableYears.push(importedData.year);
-                        appState.availableYears.sort((a, b) => a - b);
-                    }
-                    await saveYearData(importedData.year);
+                    const saved = await saveYearChange(importedData.year, importedData);
                     updateAllViews();
-                    alert('データをインポートしました');
+                    if (saved) alert('データをインポートしました');
                 }
             }
             // 旧形式のチェック
             else if (importedData.years && importedData.handicaps) {
                 const proceed = confirm('旧形式のデータを検出しました。インポートしますか？');
                 if (proceed) {
-                    Object.keys(importedData.years).forEach(year => {
-                        appState.yearData[year] = {
-                            year: parseInt(year),
+                    // 旧形式のハンディキャップはどの年度の値か分からないため、取り込まない
+                    // （取り込むと、2026年に固定した値が置き換わり、確定した順位が変わる）
+                    const results = [];
+                    for (const year of Object.keys(importedData.years)) {
+                        results.push(await saveYearChange(parseInt(year), {
                             rounds: importedData.years[year].rounds || [],
                             holeInOnes: importedData.years[year].holeInOnes || [],
                             eagles: importedData.years[year].eagles || [],
                             cupName: importedData.cupNames?.[year] || '近藤杯'
-                        };
-                        if (!appState.availableYears.includes(parseInt(year))) {
-                            appState.availableYears.push(parseInt(year));
-                        }
-                    });
-                    appState.availableYears.sort((a, b) => a - b);
-
-                    // 旧形式のハンディキャップはどの年度の値か分からないため、取り込まない
-                    // （取り込むと、2026年に固定した値が置き換わり、確定した順位が変わる）
-
-                    // 各年度を保存
-                    for (const year of Object.keys(appState.yearData)) {
-                        await saveYearData(year);
+                        }));
                     }
 
                     updateAllViews();
-                    alert('データをインポートしました');
+                    if (results.every(Boolean)) alert('データをインポートしました');
                 }
             } else {
                 throw new Error('無効なデータ形式です');

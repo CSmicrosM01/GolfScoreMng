@@ -97,6 +97,17 @@ body {
     gap: 1rem;
 }
 
+/* 読み込めなかったときの知らせ。名前のボタンの代わりに、横いっぱいに出す */
+.load-error,
+.load-error + .user-btn {
+    grid-column: 1 / -1;
+}
+
+.user-selector .load-error {
+    color: #b3261e;
+    line-height: 1.7;
+}
+
 .user-btn {
     padding: 1rem 1.5rem;
     font-size: 1.1rem;

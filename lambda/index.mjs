@@ -1,6 +1,7 @@
 // Lambda関数: ゴルフスコアデータをS3に保存（年度別ファイル対応版）
 // 注意: CORSは関数URLの設定で行うため、コード内ではCORSヘッダーを設定しない
 import { S3Client, PutObjectCommand, GetObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { ensureYearLimits, invalid, isKnownGroup, isSurveyGroup, parseBody, validateConfig, validateSurvey, validateYearData } from './validate.mjs';
 
 const s3Client = new S3Client({ region: process.env.AWS_REGION });
 const BUCKET_NAME = process.env.BUCKET_NAME;
@@ -10,12 +11,14 @@ const CONFIG_FILE_KEY = 'config.json';
 // 既存データ(バケット直下)と競合しない別ファイルを読み書きする。
 // 例: group=kondo → kondo/config.json, kondo/data-2026.json
 // group 未指定時は従来どおり(後方互換)。
-const GROUP_NAME_PATTERN = /^[a-z0-9-]{1,20}$/;
+// 使えるグループは validate.mjs に並べる。並べていない名前では、保存も読み込みもできない。
 
 // グループ別のデフォルト設定(データファイル未作成時の初期値)
 const GROUP_DEFAULTS = {
     '': {
         cupName: '正本杯',
+        // カップ名をまだ決めていない年度の名前（2026年の結果、2027年の名前の権利は渡邉さん）。app.js の DEFAULT_CUP_NAMES と同じにする
+        cupNames: { 2027: '渡邉杯' },
         handicaps: { "松本": 0, "正本": 0, "渡邉": 0, "近藤": 0, "比企": 0, "内藤": 0 }
     },
     'kondo': {
@@ -26,10 +29,31 @@ const GROUP_DEFAULTS = {
 
 function resolveGroup(queryParams) {
     const group = queryParams.group || '';
-    if (group && !GROUP_NAME_PATTERN.test(group)) {
-        throw Object.assign(new Error('不正なグループ名です'), { statusCode: 400 });
+    if (!isKnownGroup(group)) {
+        throw invalid('不正なグループ名です');
     }
     return group;
+}
+
+// 送られてきたデータが、その保存先に入れてよいものかを確かめる。よくなければ理由を付けて止める
+function validateForSave(data, action, group) {
+    if (action === 'config') {
+        return isSurveyGroup(group) ? validateSurvey(data, group) : validateConfig(data, group);
+    }
+    if (isSurveyGroup(group)) {
+        throw invalid('アンケートの保存先に、スコアは保存できません');
+    }
+    return validateYearData(data, group);
+}
+
+// 固定したハンディキャップは、送られてきた設定に無くても残す。
+// 年度ごとに分ける前の画面を開いたままの人が設定を保存すると、固定した値が丸ごと消え、確定した順位が変わるため
+function keepFixedHandicaps(current, incoming) {
+    const kept = current.handicapsByYear;
+    if (!kept) return incoming;
+    const sent = incoming.handicapsByYear || {};
+    const years = [...new Set([...Object.keys(kept), ...Object.keys(sent)])];
+    return { ...incoming, handicapsByYear: Object.fromEntries(years.map(year => [year, { ...kept[year], ...sent[year] }])) };
 }
 
 function keyPrefix(group) {
@@ -38,6 +62,11 @@ function keyPrefix(group) {
 
 function groupDefaults(group) {
     return GROUP_DEFAULTS[group] || GROUP_DEFAULTS[''];
+}
+
+function defaultCupName(group, year) {
+    const { cupName, cupNames } = groupDefaults(group);
+    return cupNames?.[year] || cupName;
 }
 
 export const handler = async (event) => {
@@ -77,6 +106,10 @@ export const handler = async (event) => {
                     body: JSON.stringify({ years })
                 };
             } else if (year) {
+                // 年度はファイル名に使うため、4桁の数字だけを受け付ける
+                if (!/^\d{4}$/.test(year)) {
+                    throw invalid('年度は4桁の数字で指定してください');
+                }
                 // 特定年度のデータを取得
                 const data = await getYearData(year, group);
                 return {
@@ -93,42 +126,25 @@ export const handler = async (event) => {
                 };
             }
         } else if (method === 'POST') {
-            // データ保存（関数URLの場合、bodyはbase64エンコードされている可能性）
-            let bodyData;
-            try {
-                if (event.isBase64Encoded) {
-                    bodyData = JSON.parse(Buffer.from(event.body, 'base64').toString('utf-8'));
-                } else {
-                    bodyData = JSON.parse(event.body);
-                }
-            } catch (parseError) {
-                console.error('JSON解析エラー:', parseError);
-                return {
-                    statusCode: 400,
-                    headers,
-                    body: JSON.stringify({ error: 'JSONデータの解析に失敗しました', details: parseError.message })
-                };
-            }
+            // データ保存。確かめ終わるまで、保存先には何も書かない
+            const bodyData = parseBody(event);
+            validateForSave(bodyData, action, group);
 
             if (action === 'config') {
                 // 設定ファイルを保存
-                await saveConfig(bodyData, group);
+                const config = isSurveyGroup(group) ? bodyData : keepFixedHandicaps(await getConfig(group), bodyData);
+                await saveConfig(config, group);
                 return {
                     statusCode: 200,
                     headers,
                     body: JSON.stringify({ message: '設定を保存しました' })
                 };
-            } else if (bodyData.year) {
+            } else {
                 // 年度別データを保存
                 const yearToSave = bodyData.year;
                 console.log(`年度データ保存開始: ${yearToSave}`, JSON.stringify(bodyData).substring(0, 200));
 
-                // replaceMode: true の場合はマージせずに上書き（削除操作用）
-                if (bodyData.replaceMode) {
-                    await saveYearDataDirect(yearToSave, bodyData, group);
-                } else {
-                    await saveYearData(yearToSave, bodyData, group);
-                }
+                await saveYearData(yearToSave, bodyData, group);
 
                 // config.jsonのavailableYearsを更新
                 await updateAvailableYears(yearToSave, group);
@@ -137,13 +153,6 @@ export const handler = async (event) => {
                     statusCode: 200,
                     headers,
                     body: JSON.stringify({ message: `${yearToSave}年のデータを保存しました` })
-                };
-            } else {
-                console.error('年度プロパティがありません:', bodyData);
-                return {
-                    statusCode: 400,
-                    headers,
-                    body: JSON.stringify({ error: '年度が指定されていません', receivedKeys: Object.keys(bodyData) })
                 };
             }
         }
@@ -154,23 +163,20 @@ export const handler = async (event) => {
             body: JSON.stringify({ error: '不正なリクエストです' })
         };
     } catch (error) {
-        console.error('Lambda実行エラー:', error);
-        console.error('エラースタック:', error.stack);
         if (error.statusCode === 400) {
+            console.warn('受け付けなかった要求:', error.message);
             return {
                 statusCode: 400,
                 headers,
                 body: JSON.stringify({ error: error.message })
             };
         }
+        // 中のファイル名や仕組みが分かる内容は、記録にだけ残し、外には返さない
+        console.error('Lambda実行エラー:', error);
         return {
             statusCode: 500,
             headers,
-            body: JSON.stringify({
-                error: error.message,
-                errorType: error.name,
-                stack: error.stack
-            })
+            body: JSON.stringify({ error: 'サーバーで失敗しました。時間をおいて、もう一度試してください' })
         };
     }
 };
@@ -255,7 +261,7 @@ async function getYearData(year, group = '') {
                 holeInOnes: [],
                 eagles: [],
                 albatrosses: [],
-                cupName: groupDefaults(group).cupName
+                cupName: defaultCupName(group, year)
             };
         }
         throw error;
@@ -285,26 +291,12 @@ async function saveYearData(year, newData, group = '') {
 
     // データをマージ
     const mergedData = mergeYearData(existingData, dataToMerge, group);
+    ensureYearLimits(mergedData);
 
     const command = new PutObjectCommand({
         Bucket: BUCKET_NAME,
         Key: `${keyPrefix(group)}data-${year}.json`,
         Body: JSON.stringify(mergedData, null, 2),
-        ContentType: 'application/json'
-    });
-    await s3Client.send(command);
-}
-
-// 年度別データを直接保存（マージなし、削除操作用）
-async function saveYearDataDirect(year, data, group = '') {
-    // replaceModeプロパティを除去して保存
-    const saveData = { ...data };
-    delete saveData.replaceMode;
-
-    const command = new PutObjectCommand({
-        Bucket: BUCKET_NAME,
-        Key: `${keyPrefix(group)}data-${year}.json`,
-        Body: JSON.stringify(saveData, null, 2),
         ContentType: 'application/json'
     });
     await s3Client.send(command);
@@ -318,7 +310,7 @@ function mergeYearData(existingData, newData, group = '') {
         holeInOnes: existingData.holeInOnes || [],
         eagles: existingData.eagles || [],
         albatrosses: existingData.albatrosses || [],
-        cupName: newData.cupName || existingData.cupName || groupDefaults(group).cupName
+        cupName: newData.cupName || existingData.cupName || defaultCupName(group, newData.year)
     };
 
     // ラウンドデータをマージ

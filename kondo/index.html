@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ゴルフスコア管理</title>
-    <link rel="stylesheet" href="styles.css?v=20261229b">
+    <link rel="stylesheet" href="styles.css?v=20261229e">
 </head>
 <body>
     <!-- ログイン画面 -->
@@ -334,7 +334,7 @@
                     <div class="form-group">
                         <label for="my-input-course">コース:</label>
                         <div class="course-input-wrapper">
-                            <input type="text" id="my-input-course" placeholder="コース名を入力">
+                            <input type="text" id="my-input-course" placeholder="コース名を入力" maxlength="50">
                             <span class="course-select-arrow">&#9662;</span>
                             <select id="my-input-course-select" class="course-select-btn">
                                 <option value=""></option>
@@ -389,7 +389,7 @@
                     <div class="form-group">
                         <label for="input-course">コース:</label>
                         <div class="course-input-wrapper">
-                            <input type="text" id="input-course" placeholder="コース名を入力">
+                            <input type="text" id="input-course" placeholder="コース名を入力" maxlength="50">
                             <span class="course-select-arrow">&#9662;</span>
                             <select id="input-course-select" class="course-select-btn">
                                 <option value=""></option>
@@ -434,7 +434,7 @@
 
                 <div class="button-group">
                     <button id="save-score-btn" class="btn-primary">保存</button>
-                    <button id="delete-score-btn" class="btn-danger hidden" onclick="deleteRound()">削除</button>
+                    <button id="delete-score-btn" class="btn-danger hidden">削除</button>
                 </div>
 
                 <div class="card">
@@ -728,6 +728,6 @@
     </div>
 
     <!-- 近藤/鹿中グループは初期データ(data.js)を読み込まない（S3のkondo/配下データのみ使用） -->
-    <script src="app.js?v=20261229b"></script>
+    <script src="app.js?v=20261229e"></script>
 </body>
 </html>
